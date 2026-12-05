@@ -14,9 +14,10 @@ def decode_url_features(url: str) -> tuple[dict[str, list[Feature]], list[Featur
         - supernode_features: Dict mapping supernode names to lists of Features
         - singleton_features: List of individual Feature objects
     """
-    decoded = urllib.parse.unquote(url)
-
-    parsed_url = urllib.parse.urlparse(decoded)
+    # parse_qs percent-decodes each value itself (and turns '+' into a space). Unquoting the
+    # whole URL first would turn an escaped '&', '#' or '+' inside a value into a query
+    # separator, a fragment marker or a space before the query string is split.
+    parsed_url = urllib.parse.urlparse(url)
     query_params = urllib.parse.parse_qs(parsed_url.query)
 
     # Extract supernodes
