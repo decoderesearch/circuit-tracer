@@ -42,20 +42,6 @@ window.util = (function () {
     // Cache storage 
     var __datacache = window.__datacache = window.__datacache || {}
 
-    if (path.startsWith('./features/')) {
-      path = path.replace('./features/', 'https://d1fk9w8oratjix.cloudfront.net/features/')
-    }
-
-    if (!window.isLocalServing){
-      if (window.location.hostname === 'localhost' && path.startsWith('./data/')) {
-        path = path.replace('./data/', 'https://d1fk9w8oratjix.cloudfront.net/data/')
-      }
-
-      if (window.location.hostname === 'localhost' && path.startsWith('./graph_data/')) {
-        path = path.replace('./graph_data/', 'https://d1fk9w8oratjix.cloudfront.net/graph_data/')
-      }
-    }
-    
     // Return cached result if available 
     var cacheKey = path + (range ? `-${range}` : '') + (fileType ? `-${fileType}` : '')
     if (!useCache || !__datacache[cacheKey]) __datacache[cacheKey] = __fetch()
