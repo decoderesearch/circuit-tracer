@@ -213,6 +213,9 @@ def load_dummy_gemma_model(
         assert isinstance(model, TransformerLensReplacementModel)
         for _, param in model.named_parameters():
             nn.init.uniform_(param, a=-1, b=1)
+        # TransformerLens adds b_in after the gate product, which MLP neurons do not model
+        for block in model.blocks:
+            block.mlp.old_mlp.b_in.data.zero_()  # type: ignore
         return model
 
     transcoders = {
@@ -244,8 +247,9 @@ def load_dummy_gemma_model(
     return model
 
 
+@pytest.mark.parametrize("offload", [None, "cpu", "disk"])
 @pytest.mark.parametrize("mlp_neurons", [False, True], ids=["jumprelu", "mlp_neurons"])
-def test_small_gemma_model(mlp_neurons):
+def test_small_gemma_model(mlp_neurons, offload):
     s = torch.tensor([0, 3, 4, 3, 2, 5, 3, 8])
     gemma_small_cfg = {
         "n_layers": 2,
@@ -319,7 +323,7 @@ def test_small_gemma_model(mlp_neurons):
     model = load_dummy_gemma_model(cfg, mlp_neurons)
 
     with patch_tokenizer_special_ids(model, [0]):
-        graph = attribute(s, model)
+        graph = attribute(s, model, offload=offload)
 
         verify_token_and_error_edges(model, graph)
         verify_feature_edges(model, graph)
@@ -466,7 +470,7 @@ def test_gemma_2_2b_clt():
 
 if __name__ == "__main__":
     torch.manual_seed(42)
-    test_small_gemma_model(mlp_neurons=False)
+    test_small_gemma_model(mlp_neurons=False, offload=None)
     test_large_gemma_model(mlp_neurons=False)
     test_gemma_2_2b()
     test_gemma_2_2b_mlp_neurons()

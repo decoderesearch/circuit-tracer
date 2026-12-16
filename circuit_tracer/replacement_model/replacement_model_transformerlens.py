@@ -172,6 +172,12 @@ class TransformerLensReplacementModel(HookedTransformer):
         weights = []
         for block in self.blocks:
             mlp: Any = block.mlp
+            # TransformerLens's GatedMLP adds b_in after the gate product,
+            # act(x W_gate) * (x W_in) + b_in, not inside it as act(gate) * (W_up x + b_up)
+            if hasattr(mlp, "W_gate") and mlp.b_in.any():
+                raise NotImplementedError(
+                    "MLP neurons need b_in == 0 for TransformerLens gated MLPs"
+                )
             weights.append(
                 MLPWeights(
                     W_up=mlp.W_in.T,

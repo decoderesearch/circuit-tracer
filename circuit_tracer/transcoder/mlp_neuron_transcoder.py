@@ -224,6 +224,8 @@ def build_mlp_transcoder_set(
             W_gate=_detach(mlp.W_gate),
         )
         if mlp.W_gate is not None:
+            if config.encoders == "relp" and mlp.b_up is not None and mlp.b_up.any():
+                raise NotImplementedError('encoders="relp" needs a gated MLP without an up bias')
             act_fn = GatedActivationFunction(
                 mlp.W_gate, mlp.act_fn, relp=config.encoders == "relp", half_rule=config.half_rule
             )

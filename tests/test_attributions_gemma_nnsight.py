@@ -292,8 +292,9 @@ def load_dummy_gemma_model(cfg: AutoConfig, mlp_neurons: bool = False) -> NNSigh
     return model
 
 
+@pytest.mark.parametrize("offload", [None, "cpu", "disk"])
 @pytest.mark.parametrize("mlp_neurons", [False, True], ids=["jumprelu", "mlp_neurons"])
-def test_small_gemma_model(mlp_neurons):
+def test_small_gemma_model(mlp_neurons, offload):
     s = torch.tensor([0, 3, 4, 3, 2, 5, 3, 8])
     gemma_small_config = gemma_2_config
     gemma_small_config.num_hidden_layers = 2
@@ -312,7 +313,7 @@ def test_small_gemma_model(mlp_neurons):
     original_all_special_ids = tokenizer_class.all_special_ids  # type:ignore
     try:
         tokenizer_class.all_special_ids = property(lambda self: [0])  # type:ignore
-        graph = attribute(s, model)
+        graph = attribute(s, model, offload=offload)
 
         verify_token_and_error_edges(model, graph)
         verify_feature_edges(model, graph)
@@ -399,7 +400,7 @@ def test_gemma_2_2b_clt():
 
 if __name__ == "__main__":
     torch.manual_seed(42)
-    test_small_gemma_model(mlp_neurons=False)
+    test_small_gemma_model(mlp_neurons=False, offload=None)
     test_large_gemma_model(mlp_neurons=False)
     test_gemma_2_2b()
     test_gemma_2_2b_mlp_neurons()

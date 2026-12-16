@@ -26,6 +26,7 @@ from collections.abc import Sequence
 from typing import Literal, cast
 
 import torch
+from nnsight import Envoy
 from tqdm import tqdm
 
 from circuit_tracer.attribution.targets import (
@@ -141,7 +142,13 @@ def _run_attribution(
     logger.info(f"Precomputation completed in {time.time() - phase_start:.2f}s")
     logger.info(f"Found {ctx.activation_matrix._nnz()} active features")
 
-    if offload and not model.skip_transcoder:
+    # MLP-neuron transcoders hold no parameters of their own (they read the MLP weights),
+    # so neither they nor the MLPs are offloaded
+    transcoders = model.transcoders
+    if isinstance(transcoders, Envoy):
+        transcoders = transcoders._module
+    offload_mlps = offload and not isinstance(transcoders, MLPNeuronTranscoderSet)
+    if offload_mlps and not model.skip_transcoder:
         offload_handles += offload_modules(model.transcoders, offload)
 
     # Phase 1: forward pass
@@ -159,12 +166,10 @@ def _run_attribution(
 
     logger.info(f"Forward pass completed in {time.time() - phase_start:.2f}s")
 
-    if offload:
-        # MLP-neuron transcoders read the MLP weights, so the MLPs must stay loaded
-        if not isinstance(model.transcoders, MLPNeuronTranscoderSet):
-            offload_handles += offload_modules(
-                [layer.mlp for layer in getattr(model.pre_logit_location, "layers")], offload
-            )
+    if offload_mlps:
+        offload_handles += offload_modules(
+            [layer.mlp for layer in getattr(model.pre_logit_location, "layers")], offload
+        )
         if model.skip_transcoder:
             offload_handles += offload_modules(model.transcoders, offload)
 
