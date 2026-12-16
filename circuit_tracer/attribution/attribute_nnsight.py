@@ -147,8 +147,8 @@ def _run_attribution(
     transcoders = model.transcoders
     if isinstance(transcoders, Envoy):
         transcoders = transcoders._module
-    offload_mlps = offload and not isinstance(transcoders, MLPNeuronTranscoderSet)
-    if offload_mlps and not model.skip_transcoder:
+    neuron_transcoders = isinstance(transcoders, MLPNeuronTranscoderSet)
+    if offload and not neuron_transcoders and not model.skip_transcoder:
         offload_handles += offload_modules(model.transcoders, offload)
 
     # Phase 1: forward pass
@@ -166,7 +166,7 @@ def _run_attribution(
 
     logger.info(f"Forward pass completed in {time.time() - phase_start:.2f}s")
 
-    if offload_mlps:
+    if offload and not neuron_transcoders:
         offload_handles += offload_modules(
             [layer.mlp for layer in getattr(model.pre_logit_location, "layers")], offload
         )
