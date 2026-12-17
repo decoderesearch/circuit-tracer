@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-
+from collections.abc import Set as AbstractSet
 
 import torch
 from transformers import AutoTokenizer
@@ -30,8 +30,12 @@ def load_graph_data(file_path) -> Graph:
     return graph
 
 
-def create_nodes(graph: Graph, node_mask, tokenizer, cumulative_scores):
-    """Create all nodes for the graph."""
+def create_nodes(graph: Graph, node_mask, tokenizer, cumulative_scores, split_signs=False):
+    """Create all nodes for the graph.
+
+    With split_signs, a feature with a negative activation becomes the negated feature: index
+    feat_idx + d_mlp, activation negated (see create_graph_files).
+    """
     start_time = time.time()
 
     nodes = {}
@@ -44,12 +48,15 @@ def create_nodes(graph: Graph, node_mask, tokenizer, cumulative_scores):
     for node_idx in node_mask.nonzero().squeeze().tolist():
         if node_idx in range(n_features):
             layer, pos, feat_idx = graph.active_features[graph.selected_features[node_idx]].tolist()
+            activation = graph.activation_values[graph.selected_features[node_idx]].item()
+            if split_signs and activation < 0:
+                feat_idx, activation = feat_idx + graph.cfg.d_mlp, -activation
             nodes[node_idx] = Node.feature_node(
                 layer,
                 pos,
                 feat_idx,
                 influence=cumulative_scores[node_idx],
-                activation=graph.activation_values[graph.selected_features[node_idx]].item(),
+                activation=activation,
             )
         elif node_idx in range(n_features, error_end_idx):
             layer, pos = divmod(node_idx - n_features, graph.n_pos)
@@ -82,12 +89,19 @@ def create_nodes(graph: Graph, node_mask, tokenizer, cumulative_scores):
     return nodes
 
 
-def create_used_nodes_and_edges(graph: Graph, nodes, edge_mask):
-    """Filter to only used nodes and create edges."""
+def create_used_nodes_and_edges(
+    graph: Graph, nodes, edge_mask, negated: AbstractSet[int] = frozenset()
+):
+    """Filter to only used nodes and create edges.
+
+    Edges into the nodes in `negated` (see create_nodes) are negated: they explain the
+    negated feature's pre-activation. Edges out of them are unchanged.
+    """
     start_time = time.time()
     edges = edge_mask.numpy()
     dsts, srcs = edges.nonzero()
-    weights = graph.adjacency_matrix.numpy()[dsts, srcs].tolist()
+    weights = graph.adjacency_matrix.numpy()[dsts, srcs]
+    weights = [-w if dst in negated else w for dst, w in zip(dsts.tolist(), weights.tolist())]
 
     used_edges = [
         {"source": nodes[src].node_id, "target": nodes[dst].node_id, "weight": weight}
@@ -166,7 +180,17 @@ def create_graph_files(
     node_threshold=0.8,
     edge_threshold=0.98,
     device: torch.device | str | None = None,
+    split_signs: bool = False,
 ):
+    """Prune a graph and write it as <slug>.json for the frontend.
+
+    split_signs: give each feature with a negative activation its own feature index,
+    feat_idx + d_mlp, standing for the negated feature: its activation and the edges into it
+    are negated, the edges out of it are unchanged (the negated feature writes the negated
+    decoder). Meant for MLP-neuron graphs, whose activations take both signs, so that the
+    frontend shows the negative side's examples; the feature examples must then hold the
+    negative side of neuron f at index f + d_mlp.
+    """
     # Import Graph/prune_graph locally to avoid circular import at module import time
     from circuit_tracer.graph import Graph, prune_graph
 
@@ -199,8 +223,18 @@ def create_graph_files(
     graph.to("cpu")
 
     tokenizer = AutoTokenizer.from_pretrained(graph.cfg.tokenizer_name)
-    nodes = create_nodes(graph, node_mask, tokenizer, cumulative_scores)
-    used_nodes, used_edges = create_used_nodes_and_edges(graph, nodes, edge_mask)
+    nodes = create_nodes(graph, node_mask, tokenizer, cumulative_scores, split_signs)
+    n_features = len(graph.selected_features)
+    negated = (
+        {
+            i
+            for i in nodes
+            if i < n_features and graph.activation_values[graph.selected_features[i]] < 0
+        }
+        if split_signs
+        else set()
+    )
+    used_nodes, used_edges = create_used_nodes_and_edges(graph, nodes, edge_mask, negated)
     model = build_model(graph, used_nodes, used_edges, slug, scan_name, node_threshold, tokenizer)
 
     # Write the output locally

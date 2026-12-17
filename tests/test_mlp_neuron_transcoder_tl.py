@@ -136,3 +136,67 @@ def test_relp(family):
     pos_idx, _ = sparse_acts.indices()
     assert not encoders.requires_grad
     torch.testing.assert_close((encoders * x[pos_idx]).sum(-1), sparse_acts.values())
+
+
+def test_create_graph_files_split_signs(tmp_path):
+    """split_signs turns each negative neuron node into the negated neuron (index + d_mlp):
+    activation and incoming edges negated, outgoing edges unchanged."""
+    import json
+
+    from torch import nn
+
+    from circuit_tracer.attribution.attribute_transformerlens import attribute
+    from circuit_tracer.utils.create_graph_files import create_graph_files
+
+    torch.manual_seed(0)
+    model = load_model("llama")
+    for _, param in model.named_parameters():
+        nn.init.uniform_(param, a=-1, b=1)
+    for block in model.blocks:
+        block.mlp.old_mlp.b_in.data.zero_()  # type: ignore
+    type(model.tokenizer).all_special_ids = property(lambda self: [0])  # type: ignore
+    graph = attribute(TOKENS, model)
+
+    def write(split):
+        out = tmp_path / str(split)
+        create_graph_files(
+            graph,
+            "g",
+            out,
+            scan_name="s",
+            node_threshold=1.0,
+            edge_threshold=1.0,
+            split_signs=split,
+        )
+        return json.loads((out / "g.json").read_text())
+
+    plain, split = write(False), write(True)
+    d_mlp = model.cfg.d_mlp
+    assert d_mlp is not None
+
+    def neuron_key(node):  # (layer, pos, neuron) of a neuron node, either form
+        layer, feat, pos = map(int, node["node_id"].split("_"))
+        return layer, pos, feat % d_mlp
+
+    neurons = [n for n in plain["nodes"] if n["feature_type"] == "cross layer transcoder"]
+    plain_by_key = {neuron_key(n): n for n in neurons}
+    split_ids, negated = {}, set()
+    for node in split["nodes"]:
+        if node["feature_type"] != "cross layer transcoder":
+            split_ids[node["node_id"]] = node["node_id"]
+            continue
+        layer, feat, pos = map(int, node["node_id"].split("_"))
+        original = plain_by_key[neuron_key(node)]
+        assert node["activation"] == pytest.approx(abs(original["activation"]))
+        assert (feat >= d_mlp) == (original["activation"] < 0)
+        assert node["feature"] == (layer + feat) * (layer + feat + 1) // 2 + feat
+        if feat >= d_mlp:
+            negated.add(node["node_id"])
+        split_ids[node["node_id"]] = original["node_id"]
+    assert negated, "the test graph has no negative neuron nodes"
+
+    plain_weights = {(e["source"], e["target"]): e["weight"] for e in plain["links"]}
+    assert len(split["links"]) == len(plain_weights)
+    for e in split["links"]:
+        weight = plain_weights[(split_ids[e["source"]], split_ids[e["target"]])]
+        assert e["weight"] == pytest.approx(-weight if e["target"] in negated else weight)
