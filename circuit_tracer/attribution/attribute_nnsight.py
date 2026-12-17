@@ -26,7 +26,6 @@ from collections.abc import Sequence
 from typing import Literal, cast
 
 import torch
-from nnsight import Envoy
 from tqdm import tqdm
 
 from circuit_tracer.attribution.targets import (
@@ -35,7 +34,6 @@ from circuit_tracer.attribution.targets import (
     log_attribution_target_info,
 )
 from circuit_tracer.graph import Graph, compute_partial_influences
-from circuit_tracer.transcoder import MLPNeuronTranscoderSet
 from circuit_tracer.replacement_model.replacement_model_nnsight import NNSightReplacementModel
 from circuit_tracer.utils.disk_offload import offload_modules
 
@@ -144,10 +142,7 @@ def _run_attribution(
 
     # MLP-neuron transcoders hold no parameters of their own (they read the MLP weights),
     # so neither they nor the MLPs are offloaded
-    transcoders = model.transcoders
-    if isinstance(transcoders, Envoy):
-        transcoders = transcoders._module
-    neuron_transcoders = isinstance(transcoders, MLPNeuronTranscoderSet)
+    neuron_transcoders = getattr(model.transcoders, "uses_model_mlps", False)
     if offload and not neuron_transcoders and not model.skip_transcoder:
         offload_handles += offload_modules(model.transcoders, offload)
 

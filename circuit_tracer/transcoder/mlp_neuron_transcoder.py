@@ -129,6 +129,11 @@ class MLPNeuronTranscoder(nn.Module):
             self.activation_function.set_original_inputs(input_acts)
         if not apply_activation_function:
             return pre_acts
+        return self.activate(pre_acts)
+
+    def activate(self, pre_acts: torch.Tensor) -> torch.Tensor:
+        """Activation function, then thresholding; for a gated MLP, valid only for the
+        input of the latest encode() call."""
         return self._threshold_activations(self.activation_function(pre_acts))
 
     def decode(self, acts: torch.Tensor, input_acts: torch.Tensor | None = None):
@@ -186,18 +191,12 @@ class MLPNeuronTranscoder(nn.Module):
 class MLPNeuronTranscoderSet(TranscoderSet):
     """MLPNeuronTranscoders for every layer, in the TranscoderSet interface."""
 
-    def __init__(
-        self,
-        transcoders: dict[int, MLPNeuronTranscoder],
-        feature_input_hook: str,
-        feature_output_hook: str,
-        scan_name: str | list[str] | None = None,
-    ):
-        super().__init__(transcoders, feature_input_hook, feature_output_hook, scan_name)  # type: ignore[arg-type]
+    # The transcoders read the model's MLP weights: offloading must leave the MLPs loaded
+    uses_model_mlps = True
 
     def apply_activation_function(self, layer_id, features):
         transcoder: MLPNeuronTranscoder = self.transcoders[layer_id]  # type: ignore
-        return transcoder._threshold_activations(transcoder.activation_function(features))
+        return transcoder.activate(features)
 
 
 def _detach(t: torch.Tensor | None) -> torch.Tensor | None:
@@ -247,7 +246,7 @@ def build_mlp_transcoder_set(
             encoders=config.encoders,
         )
     return MLPNeuronTranscoderSet(
-        transcoders,
+        transcoders,  # type: ignore[arg-type]
         feature_input_hook="mlp.hook_in",
         feature_output_hook="mlp.hook_out",
         scan_name=config.scan_name,

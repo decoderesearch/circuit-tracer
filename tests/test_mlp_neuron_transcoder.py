@@ -133,3 +133,33 @@ def test_threshold_and_topk():
     transcoder.activation_threshold = None
     transcoder.activation_topk = 6
     assert torch.equal(transcoder.encode(x), x)
+
+
+def check_sparse_matches_dense(transcoder, device):
+    """encode_sparse/decode_sparse agree with encode/decode (used by the backend tests)."""
+    torch.manual_seed(42)
+    x = torch.randn(5, transcoder.d_model, device=device)
+    with torch.no_grad():
+        dense = transcoder.encode(x)
+        dense[0] = 0
+        sparse_acts, _ = transcoder.encode_sparse(x, zero_positions=slice(0, 1))
+        reconstruction, _ = transcoder.decode_sparse(sparse_acts)
+    torch.testing.assert_close(sparse_acts.to_dense(), dense)
+    torch.testing.assert_close(reconstruction, transcoder.decode(dense))
+
+
+def check_activation_paths_agree_with_topk(transcoders, device):
+    """encode, encode_sparse and the set-level activation function apply the same top-k
+    (the transcoders were built with activation_topk=4; used by the backend tests)."""
+    transcoder = transcoders[0]
+    torch.manual_seed(0)
+    x = torch.randn(5, transcoder.d_model, device=device)
+    with torch.no_grad():
+        acts = transcoder.encode(x)
+        assert ((acts != 0).sum(-1) == 4).all()
+
+        pre_acts = transcoder.encode(x, apply_activation_function=False)
+        torch.testing.assert_close(transcoders.apply_activation_function(0, pre_acts), acts)
+
+        sparse_acts, _ = transcoder.encode_sparse(x, zero_positions=slice(0, 0))
+        torch.testing.assert_close(sparse_acts.to_dense(), acts)

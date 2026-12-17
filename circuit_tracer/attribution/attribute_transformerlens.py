@@ -34,7 +34,6 @@ from circuit_tracer.attribution.targets import (
     log_attribution_target_info,
 )
 from circuit_tracer.graph import Graph, compute_partial_influences
-from circuit_tracer.transcoder import MLPNeuronTranscoderSet
 from circuit_tracer.replacement_model.replacement_model_transformerlens import (
     TransformerLensReplacementModel,
 )
@@ -145,7 +144,7 @@ def _run_attribution(
 
     # MLP-neuron transcoders hold no parameters of their own (they read the MLP weights),
     # so neither they nor the MLPs are offloaded
-    neuron_transcoders = isinstance(model.transcoders, MLPNeuronTranscoderSet)
+    neuron_transcoders = getattr(model.transcoders, "uses_model_mlps", False)
     if offload and not neuron_transcoders:
         offload_handles += offload_modules(model.transcoders, offload)
 

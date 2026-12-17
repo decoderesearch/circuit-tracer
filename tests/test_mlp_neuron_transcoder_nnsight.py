@@ -19,6 +19,10 @@ from transformers import (
 from circuit_tracer import ReplacementModel
 from circuit_tracer.replacement_model.replacement_model_nnsight import NNSightReplacementModel
 from circuit_tracer.transcoder import MLPNeuronTranscoderSet, MLPNeuronConfig
+from tests.test_mlp_neuron_transcoder import (
+    check_activation_paths_agree_with_topk,
+    check_sparse_matches_dense,
+)
 from circuit_tracer.utils.tl_nnsight_mapping import get_mapping
 
 TINY_DIMS: dict[str, Any] = dict(
@@ -119,16 +123,7 @@ def test_transcoder_reproduces_mlp(family):
 @pytest.mark.parametrize("family", CONFIGS)
 def test_sparse_matches_dense(family):
     model = load_model(family)
-    transcoder = transcoder_set(model)[0]
-    torch.manual_seed(42)
-    x = torch.randn(5, transcoder.d_model, device=model.device)
-    with torch.no_grad():
-        dense = transcoder.encode(x)
-        dense[0] = 0
-        sparse_acts, _ = transcoder.encode_sparse(x, zero_positions=slice(0, 1))
-        reconstruction, _ = transcoder.decode_sparse(sparse_acts)
-    torch.testing.assert_close(sparse_acts.to_dense(), dense)
-    torch.testing.assert_close(reconstruction, transcoder.decode(dense))
+    check_sparse_matches_dense(transcoder_set(model)[0], model.device)
 
 
 @pytest.mark.parametrize("family", CONFIGS)
@@ -153,21 +148,8 @@ def test_get_activations(family):
 
 @pytest.mark.parametrize("family", CONFIGS)
 def test_activation_paths_agree_with_topk(family):
-    """encode, encode_sparse and the set-level activation function apply the same top-k."""
     model = load_model(family, activation_topk=4)
-    transcoders = transcoder_set(model)
-    transcoder = transcoders[0]
-    torch.manual_seed(0)
-    x = torch.randn(5, transcoder.d_model, device=model.device)
-    with torch.no_grad():
-        acts = transcoder.encode(x)
-        assert ((acts != 0).sum(-1) == 4).all()
-
-        pre_acts = transcoder.encode(x, apply_activation_function=False)
-        torch.testing.assert_close(transcoders.apply_activation_function(0, pre_acts), acts)
-
-        sparse_acts, _ = transcoder.encode_sparse(x, zero_positions=slice(0, 0))
-        torch.testing.assert_close(sparse_acts.to_dense(), acts)
+    check_activation_paths_agree_with_topk(transcoder_set(model), model.device)
 
 
 def test_moe_mlp_unsupported():
