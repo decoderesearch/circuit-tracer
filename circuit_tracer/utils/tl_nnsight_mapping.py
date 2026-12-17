@@ -31,6 +31,7 @@ class TransformerLens_NNSight_Mapping:
     embed_location: str  # Location of the embedding Module (the location to which we will attribute for embeddings)
     embed_weight: str  # Location of the embedding weight matrix
     unembed_weight: str  # Location of the unembedding weight matrix
+    mlp: str  # Location of the MLP Module (read by MLPNeuronConfig)
     feature_hook_mapping: dict[
         str, tuple[str, Literal["input", "output"]]
     ]  # Mapping from (TransformerLens Hook) to a tuple representing an NNSight Envoy location, and whether we want its input or output
@@ -51,6 +52,7 @@ gemma_2_mapping = TransformerLens_NNSight_Mapping(
     embed_location="model.embed_tokens",
     embed_weight="model.embed_tokens.weight",
     unembed_weight="lm_head.weight",
+    mlp="model.layers[{layer}].mlp",
     feature_hook_mapping={
         "ln2.hook_normalized": (
             "model.layers[{layer}].pre_feedforward_layernorm.source.self__norm_0",
@@ -58,6 +60,8 @@ gemma_2_mapping = TransformerLens_NNSight_Mapping(
         ),
         "hook_resid_mid": ("model.layers[{layer}].pre_feedforward_layernorm", "input"),
         "hook_mlp_out": ("model.layers[{layer}].post_feedforward_layernorm", "output"),
+        "mlp.hook_in": ("model.layers[{layer}].pre_feedforward_layernorm", "output"),
+        "mlp.hook_out": ("model.layers[{layer}].mlp", "output"),
     },
 )
 
@@ -78,6 +82,7 @@ gemma_3_mapping = TransformerLens_NNSight_Mapping(
     embed_location="model.embed_tokens",
     embed_weight="model.embed_tokens.weight",
     unembed_weight="lm_head.weight",
+    mlp="model.layers[{layer}].mlp",
     feature_hook_mapping={
         "ln2.hook_normalized": (
             "model.layers[{layer}].pre_feedforward_layernorm.source.self__norm_0",
@@ -85,6 +90,7 @@ gemma_3_mapping = TransformerLens_NNSight_Mapping(
         ),
         "hook_resid_mid": ("model.layers[{layer}].pre_feedforward_layernorm", "input"),
         "mlp.hook_in": ("model.layers[{layer}].pre_feedforward_layernorm", "output"),
+        "mlp.hook_out": ("model.layers[{layer}].mlp", "output"),
         "hook_mlp_out": ("model.layers[{layer}].post_feedforward_layernorm", "output"),
     },
 )
@@ -109,6 +115,7 @@ gemma_3_conditional_mapping = TransformerLens_NNSight_Mapping(
     embed_location=f"{_gemma3_cond_prefix}.embed_tokens",
     embed_weight=f"{_gemma3_cond_prefix}.embed_tokens.weight",
     unembed_weight="lm_head.weight",
+    mlp=f"{_gemma3_cond_prefix}.layers[{{layer}}].mlp",
     feature_hook_mapping={
         "ln2.hook_normalized": (
             f"{_gemma3_cond_prefix}.layers[{{layer}}].pre_feedforward_layernorm.source.self__norm_0",
@@ -126,6 +133,7 @@ gemma_3_conditional_mapping = TransformerLens_NNSight_Mapping(
             f"{_gemma3_cond_prefix}.layers[{{layer}}].post_feedforward_layernorm",
             "output",
         ),
+        "mlp.hook_out": (f"{_gemma3_cond_prefix}.layers[{{layer}}].mlp", "output"),
     },
 )
 
@@ -142,6 +150,7 @@ llama_3_mapping = TransformerLens_NNSight_Mapping(
     embed_location="model.embed_tokens",
     embed_weight="model.embed_tokens.weight",
     unembed_weight="lm_head.weight",
+    mlp="model.layers[{layer}].mlp",
     feature_hook_mapping={
         "hook_resid_mid": ("model.layers[{layer}].post_attention_layernorm", "input"),
         "hook_mlp_out": ("model.layers[{layer}].mlp", "output"),
@@ -163,6 +172,7 @@ qwen_3_mapping = TransformerLens_NNSight_Mapping(
     embed_location="model.embed_tokens",
     embed_weight="model.embed_tokens.weight",
     unembed_weight="lm_head.weight",
+    mlp="model.layers[{layer}].mlp",
     feature_hook_mapping={
         "mlp.hook_in": ("model.layers[{layer}].post_attention_layernorm", "output"),
         "mlp.hook_out": ("model.layers[{layer}].mlp", "output"),
@@ -191,6 +201,7 @@ gpt_oss_mapping = TransformerLens_NNSight_Mapping(
     embed_location="model.embed_tokens",
     embed_weight="model.embed_tokens.weight",
     unembed_weight="lm_head.weight",
+    mlp="model.layers[{layer}].mlp",
     feature_hook_mapping={
         "hook_resid_mid": ("model.layers[{layer}].post_attention_layernorm", "input"),
         "mlp.hook_in": ("model.layers[{layer}].post_attention_layernorm", "output"),

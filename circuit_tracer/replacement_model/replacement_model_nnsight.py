@@ -14,6 +14,11 @@ from nnsight import TransformersModel, Envoy, save, CONFIG as NNSIGHT_CONFIG
 from circuit_tracer.attribution.context_nnsight import AttributionContext
 from circuit_tracer.transcoder import TranscoderSet
 from circuit_tracer.transcoder.cross_layer_transcoder import CrossLayerTranscoder
+from circuit_tracer.transcoder.mlp_neuron_transcoder import (
+    MLPNeuronConfig,
+    MLPWeights,
+    build_mlp_transcoder_set,
+)
 from circuit_tracer.utils import get_default_device
 from circuit_tracer.utils.hf_utils import load_transcoder_from_hub
 from circuit_tracer.utils.tl_nnsight_mapping import (
@@ -64,7 +69,7 @@ class NNSightReplacementModel(TransformersModel):
     def from_config(
         cls,
         config: AutoConfig,
-        transcoders: TranscoderSet | CrossLayerTranscoder,  # Accept both
+        transcoders: TranscoderSet | CrossLayerTranscoder | MLPNeuronConfig,
         **kwargs,
     ) -> "NNSightReplacementModel":
         """Create a NNSightReplacementModel from a given AutoConfig and TranscoderSet
@@ -95,7 +100,7 @@ class NNSightReplacementModel(TransformersModel):
     def from_pretrained_and_transcoders(
         cls,
         model_name: str,
-        transcoders: TranscoderSet | CrossLayerTranscoder,
+        transcoders: TranscoderSet | CrossLayerTranscoder | MLPNeuronConfig,
         device: torch.device | str = torch.device("cuda"),
         dtype: torch.dtype = torch.float32,
         **kwargs,
@@ -211,19 +216,47 @@ class NNSightReplacementModel(TransformersModel):
                 current = getattr(current, token)
         return current
 
+    def _mlp_weights(self) -> list[MLPWeights]:
+        mapping = get_mapping(self.config.architectures[0])  # type: ignore
+        weights = []
+        for layer in range(self.cfg.n_layers):
+            mlp = self._resolve_attr(self, mapping.mlp.format(layer=layer))._module  # type: ignore
+            if not hasattr(mlp, "up_proj"):
+                raise NotImplementedError(
+                    f"MLP neuron features need a dense MLP with up_proj/down_proj; "
+                    f"{type(mlp).__name__} at layer {layer} has none (MoE MLPs such as "
+                    f"GPT-OSS are not supported yet)"
+                )
+            gate_proj = getattr(mlp, "gate_proj", None)
+            weights.append(
+                MLPWeights(
+                    W_up=mlp.up_proj.weight,
+                    b_up=mlp.up_proj.bias,
+                    W_down=mlp.down_proj.weight.T,
+                    b_down=mlp.down_proj.bias,
+                    W_gate=None if gate_proj is None else gate_proj.weight,
+                    act_fn=mlp.act_fn,
+                )
+            )
+        return weights
+
     def _configure_replacement_model(
         self,
-        transcoder_set: TranscoderSet | CrossLayerTranscoder,
+        transcoder_set: TranscoderSet | CrossLayerTranscoder | MLPNeuronConfig,
     ):
         self.backend = "nnsight"
         self.eval()
         self.cfg = convert_nnsight_config_to_transformerlens(self.config)
 
+        if isinstance(transcoder_set, MLPNeuronConfig):
+            transcoder_set = build_mlp_transcoder_set(self._mlp_weights(), transcoder_set)
+        else:
+            transcoder_set.to(self.device, self.dtype)
+
         # special case to zero out <bos><start_of_turn>user\n for gemmascope 2 (-it) transcoders
         gemma_3_it = "gemma-3" in self.cfg.model_name and self.cfg.model_name.endswith("-it")
         self.zero_positions = slice(0, 4) if gemma_3_it else slice(0, 1)
 
-        transcoder_set.to(self.device, self.dtype)
         self.transcoders = transcoder_set
         self.skip_transcoder = transcoder_set.skip_connection
 
