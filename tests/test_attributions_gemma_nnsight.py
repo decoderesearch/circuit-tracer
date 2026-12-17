@@ -250,6 +250,18 @@ def verify_feature_edges(
         verify_intervention(expected_effects, layer, pos, feature_idx, new_activation)  # type: ignore
 
 
+def verify_exact_reconstruction(model: NNSightReplacementModel, s, rtol=1e-5):
+    """MLP neurons decompose the MLP exactly: without thresholding the error nodes vanish.
+
+    The edge checks cannot see wrong neuron activations (the error nodes absorb them).
+    """
+    ctx = model.setup_attribution(s)
+    with torch.no_grad(), model.trace(s):
+        mlp_out = save(torch.cat([loc.output for loc in model.feature_output_locs], dim=0))  # type: ignore
+    errors = ctx.error_vectors[:, 1:]  # the BOS position is zeroed
+    assert errors.abs().max() <= rtol * mlp_out[:, 1:].abs().max()
+
+
 def load_dummy_gemma_model(cfg: AutoConfig, mlp_neurons: bool = False) -> NNSightReplacementModel:
     if mlp_neurons:
         model = ReplacementModel.from_config(
@@ -317,6 +329,8 @@ def test_small_gemma_model(mlp_neurons, offload):
 
         verify_token_and_error_edges(model, graph)
         verify_feature_edges(model, graph)
+        if mlp_neurons:
+            verify_exact_reconstruction(model, s)
     finally:
         # Restore original property
         tokenizer_class.all_special_ids = original_all_special_ids  # type:ignore
@@ -346,6 +360,8 @@ def test_large_gemma_model(mlp_neurons):
 
         verify_token_and_error_edges(model, graph)
         verify_feature_edges(model, graph)
+        if mlp_neurons:
+            verify_exact_reconstruction(model, s)
     finally:
         # Restore original property
         tokenizer_class.all_special_ids = original_all_special_ids  # type:ignore

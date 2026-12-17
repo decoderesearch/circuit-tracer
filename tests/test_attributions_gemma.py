@@ -203,6 +203,20 @@ def patch_tokenizer_special_ids(model: TransformerLensReplacementModel, special_
         tokenizer_class.all_special_ids = original_all_special_ids  # type: ignore
 
 
+def verify_exact_reconstruction(model: TransformerLensReplacementModel, s, rtol=1e-5):
+    """MLP neurons decompose the MLP exactly: without thresholding the error nodes vanish.
+
+    The edge checks cannot see wrong neuron activations (the error nodes absorb them).
+    """
+    ctx = model.setup_attribution(s)
+    _, cache = model.run_with_cache(s)
+    mlp_out = torch.stack(
+        [cache[f"blocks.{layer}.mlp.hook_out"][0] for layer in range(model.cfg.n_layers)]
+    )
+    errors = ctx.error_vectors[:, 1:]  # the BOS position is zeroed
+    assert errors.abs().max() <= rtol * mlp_out[:, 1:].abs().max()
+
+
 def load_dummy_gemma_model(
     cfg: HookedTransformerConfig, mlp_neurons: bool = False
 ) -> TransformerLensReplacementModel:
@@ -327,6 +341,8 @@ def test_small_gemma_model(mlp_neurons, offload):
 
         verify_token_and_error_edges(model, graph)
         verify_feature_edges(model, graph)
+        if mlp_neurons:
+            verify_exact_reconstruction(model, s)
 
 
 @pytest.mark.parametrize("mlp_neurons", [False, True], ids=["jumprelu", "mlp_neurons"])
@@ -425,6 +441,8 @@ def test_large_gemma_model(mlp_neurons):
 
         verify_token_and_error_edges(model, graph)
         verify_feature_edges(model, graph)
+        if mlp_neurons:
+            verify_exact_reconstruction(model, s)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
