@@ -12,7 +12,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from torch import nn
 
-from circuit_tracer.transcoder.activation_functions import JumpReLU, TopK
+from circuit_tracer.transcoder.activation_functions import JumpReLU, TopK, make_topk
 from circuit_tracer.utils import get_default_device
 
 
@@ -598,15 +598,14 @@ def load_transcoder_set(
         TranscoderSet: The loaded transcoder set with all configuration
     """
 
-    if activation == "topk":
+    if activation in ("topk", "relu_topk"):
         if scan_name == "facebook/crv-8b-instruct-transcoders":
             warnings.warn(
                 """This top-k transcoder (facebook/crv-8b-instruct-transcoders) has a hardcoded value of k = 128.
                 In general, k should be set in the config.yaml"""
             )
             k = 128
-        assert k is not None, "You must pass k if activation is topk"
-        activation_fn = TopK(k)
+        activation_fn = make_topk(activation, k)
     elif activation == "relu":
         activation_fn = F.relu
     else:

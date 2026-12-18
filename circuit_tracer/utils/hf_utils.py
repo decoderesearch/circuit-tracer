@@ -169,6 +169,7 @@ def load_transcoders(
             local_path = transcoder_paths
 
             load_fn = load_gemma_scope_2_clt
+            clt_kwargs = {}
 
         else:
             subfolder = config.get("subfolder")
@@ -187,6 +188,7 @@ def load_transcoders(
                 local_path = os.path.join(local_path, subfolder)
 
             load_fn = load_clt
+            clt_kwargs = {"activation": config.get("activation"), "k": config.get("k")}
 
         return load_fn(
             local_path,  # type:ignore
@@ -197,6 +199,7 @@ def load_transcoders(
             lazy_encoder=lazy_encoder,
             dtype=dtype,
             device=device,
+            **clt_kwargs,
         )
     else:
         raise ValueError(f"Unknown model kind: {model_kind}")

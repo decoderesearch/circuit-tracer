@@ -8,7 +8,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file, load_file
 from torch.nn import functional as F
 
-from circuit_tracer.transcoder.activation_functions import JumpReLU
+from circuit_tracer.transcoder.activation_functions import JumpReLU, TopK, make_topk
 from circuit_tracer.utils import get_default_device
 
 
@@ -40,7 +40,10 @@ class CrossLayerTranscoder(torch.nn.Module):
         b_enc: Encoder biases [n_layers, d_transcoder]
         b_dec: Decoder biases [n_layers, d_model]
         W_skip: Optional skip connection weights (https://arxiv.org/abs/2501.18823)
-        activation_function: Sparsity-inducing nonlinearity (default: ReLU)
+        activation_function: Sparsity-inducing nonlinearity: "relu" (default), "jump_relu",
+            "topk" or "relu_topk". The TopK variants keep the k largest features in each
+            layer, and "relu_topk" also zeroes features that are not positive.
+        k: Number of active features per layer, for the TopK activation functions
         lazy_decoder: Whether to load decoder weights on-demand to save memory
         feature_input_hook: Hook point where features read from (e.g., "hook_resid_mid")
         feature_output_hook: Hook point where features write to (e.g., "hook_mlp_out")
@@ -54,6 +57,7 @@ class CrossLayerTranscoder(torch.nn.Module):
         d_model: int,
         activation_function: str = "relu",
         skip_connection: bool = False,
+        k: int | None = None,
         lazy_decoder=True,
         lazy_encoder=False,
         feature_input_hook: str = "hook_resid_mid",
@@ -86,6 +90,8 @@ class CrossLayerTranscoder(torch.nn.Module):
             )
         elif activation_function == "relu":
             self.activation_function = F.relu
+        elif activation_function in ("topk", "relu_topk"):
+            self.activation_function = make_topk(activation_function, k)
         else:
             raise ValueError(f"Invalid activation function: {activation_function}")
 
@@ -358,7 +364,8 @@ class CrossLayerTranscoder(torch.nn.Module):
         """Save CLT to safetensors format compatible with lazy loading.
 
         Saves the CLT state dict split across multiple safetensors files:
-        - W_enc_{i}.safetensors: Contains W_enc_{i}, b_enc_{i}, b_dec_{i}, and optionally threshold_{i}
+        - W_enc_{i}.safetensors: Contains W_enc_{i}, b_enc_{i}, b_dec_{i}, and optionally
+          threshold_{i} and (for TopK) k_{i}
         - W_dec_{i}.safetensors: Contains W_dec_{i}
 
         Args:
@@ -379,6 +386,9 @@ class CrossLayerTranscoder(torch.nn.Module):
             if has_threshold:
                 assert isinstance(self.activation_function, JumpReLU)
                 enc_dict[f"threshold_{i}"] = self.activation_function.threshold[i].squeeze(0).cpu()
+
+            if isinstance(self.activation_function, TopK):
+                enc_dict[f"k_{i}"] = torch.tensor(self.activation_function.k)
 
             enc_path = os.path.join(save_path, f"W_enc_{i}.safetensors")
             save_file(enc_dict, enc_path)
@@ -402,6 +412,8 @@ def load_clt(
     dtype: torch.dtype = torch.bfloat16,
     lazy_decoder: bool = True,
     lazy_encoder: bool = False,
+    activation: str | None = None,
+    k: int | None = None,
 ) -> CrossLayerTranscoder:
     """Load a cross-layer transcoder from safetensors files.
 
@@ -414,6 +426,11 @@ def load_clt(
         feature_output_hook: Hook point where features write to
         scan_name: Optional identifier for feature visualization
         device: Device to load tensors to (defaults to auto-detected)
+        activation: Activation function ("relu", "jump_relu", "topk" or "relu_topk"), as set
+            in config.yaml. If None, it is inferred from the weights: "jump_relu" if they
+            have thresholds, "topk" if they have k, else "relu".
+        k: Number of active features per layer for the TopK activation functions. If None,
+            it is read from the weights.
 
     Returns:
         CrossLayerTranscoder: Loaded transcoder instance
@@ -428,7 +445,16 @@ def load_clt(
     d_transcoder = state_dict["b_enc"].shape[1]
     d_model = state_dict["b_dec"].shape[1]
 
-    act_fn = "jump_relu" if "activation_function.threshold" in state_dict else "relu"
+    saved_k = state_dict.pop("k", None)
+    if activation is None:
+        if "activation_function.threshold" in state_dict:
+            activation = "jump_relu"
+        elif saved_k is not None:
+            activation = "topk"
+        else:
+            activation = "relu"
+    if k is None and saved_k is not None:
+        k = int(saved_k)
 
     # Create instance and load state dict
     with torch.device("meta"):
@@ -436,8 +462,9 @@ def load_clt(
             n_layers,
             d_transcoder,
             d_model,
-            activation_function=act_fn,
+            activation_function=activation,
             skip_connection=state_dict.get("W_skip") is not None,
+            k=k,
             lazy_decoder=lazy_decoder,
             lazy_encoder=lazy_encoder,
             feature_input_hook=feature_input_hook,
@@ -568,12 +595,20 @@ def _load_state_dict(
     with safe_open(os.path.join(clt_path, dec_file), framework="pt", device=str(device)) as f:
         d_transcoder, d_model = f.get_slice("W_enc_0").get_shape()
         has_threshold = "threshold_0" in f.keys()
+        if "k_0" in f.keys():
+            saved_k = int(f.get_tensor("k_0").item())
+        else:
+            saved_k = None
 
     # Preallocate tensors
     b_dec = torch.zeros(n_layers, d_model, device=device, dtype=dtype)
     b_enc = torch.zeros(n_layers, d_transcoder, device=device, dtype=dtype)
 
     state_dict = {"b_dec": b_dec, "b_enc": b_enc}
+
+    if saved_k is not None:
+        # Not a parameter: load_clt pops it to build the TopK activation
+        state_dict["k"] = saved_k
 
     if has_threshold:
         state_dict["activation_function.threshold"] = torch.zeros(
