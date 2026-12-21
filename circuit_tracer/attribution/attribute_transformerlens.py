@@ -142,7 +142,10 @@ def _run_attribution(
     logger.info(f"Precomputation completed in {time.time() - phase_start:.2f}s")
     logger.info(f"Found {ctx.activation_matrix._nnz()} active features")
 
-    if offload:
+    # MLP-neuron transcoders hold no parameters of their own (they read the MLP weights),
+    # so neither they nor the MLPs are offloaded
+    neuron_transcoders = getattr(model.transcoders, "uses_model_mlps", False)
+    if offload and not neuron_transcoders:
         offload_handles += offload_modules(model.transcoders, offload)
 
     # Phase 1: forward pass
@@ -153,7 +156,7 @@ def _run_attribution(
         ctx._resid_activations[-1] = model.ln_final(residual)
     logger.info(f"Forward pass completed in {time.time() - phase_start:.2f}s")
 
-    if offload:
+    if offload and not neuron_transcoders:
         offload_handles += offload_modules([block.mlp for block in model.blocks], offload)
 
     # Phase 2: build input vector list

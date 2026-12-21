@@ -431,6 +431,12 @@ def load_transcoders_from_cache(
             lazy_encoder=lazy_encoder,
             lazy_decoder=lazy_decoder,
         )
+    elif model_kind == "mlp":
+        # MLP neurons: the config is the whole "transcoder"; a local folder's absolute path is
+        # the default scan name, so graphs read their features from a local features_dir
+        from circuit_tracer.utils.hf_utils import mlp_neuron_config
+
+        transcoder = mlp_neuron_config(config, default_scan_name=str(cache_path))
     elif model_kind == "cross_layer_transcoder":
         transcoder = load_clt(
             str(cache_path),
