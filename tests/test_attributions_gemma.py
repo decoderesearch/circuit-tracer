@@ -222,7 +222,10 @@ def load_dummy_gemma_model(
 ) -> TransformerLensReplacementModel:
     if mlp_neurons:
         model = ReplacementModel.from_config(
-            cfg, MLPNeuronConfig(activation_topk=None, activation_threshold=None)
+            cfg,
+            MLPNeuronConfig(
+                activation_topk=None, activation_threshold=None, encoders="up"
+            ),  # intervention checks need exact edges; RelP edges are a linear rule
         )
         assert isinstance(model, TransformerLensReplacementModel)
         for _, param in model.named_parameters():
@@ -462,7 +465,10 @@ def test_gemma_2_2b():
 def test_gemma_2_2b_mlp_neurons():
     s = "The National Digital Analytics Group (ND"
     model = ReplacementModel.from_pretrained_and_transcoders(
-        "google/gemma-2-2b", MLPNeuronConfig(activation_topk=None, activation_threshold=0.25)
+        "google/gemma-2-2b",
+        MLPNeuronConfig(
+            activation_topk=None, activation_threshold=0.25, encoders="up"
+        ),  # intervention checks need exact edges; RelP edges are a linear rule
     )
     assert isinstance(model, TransformerLensReplacementModel)
     graph = attribute(s, model)

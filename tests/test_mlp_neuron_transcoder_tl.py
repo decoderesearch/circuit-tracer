@@ -200,3 +200,36 @@ def test_create_graph_files_split_signs(tmp_path):
     for e in split["links"]:
         weight = plain_weights[(split_ids[e["source"]], split_ids[e["target"]])]
         assert e["weight"] == pytest.approx(-weight if e["target"] in negated else weight)
+
+
+@pytest.mark.parametrize("family", ["gemma2", "llama"])
+def test_relp_is_default_and_only_changes_incoming_edges(family):
+    """Gated MLPs default to RelP. Edges into the logits are direct effects, so they match the
+    "up" graph exactly; edges into neurons follow the RelP rows instead of the up rows.
+
+    RelP edges are a linear rule (frozen gate derivative, half rule), not exact intervention
+    effects, so the attribution tests that check edges by intervention use encoders="up".
+    """
+    from torch import nn
+
+    from circuit_tracer.attribution.attribute_transformerlens import attribute
+
+    graphs = {}
+    for encoders in (None, "up"):
+        torch.manual_seed(0)
+        model = load_model(family, encoders=encoders)
+        assert transcoder_set(model)[0].encoders == ("relp" if encoders is None else "up")
+        for _, param in model.named_parameters():
+            nn.init.uniform_(param, a=-1, b=1)
+        for block in model.blocks:
+            block.mlp.old_mlp.b_in.data.zero_()  # type: ignore
+        type(model.tokenizer).all_special_ids = property(lambda self: [0])  # type: ignore
+        graphs[encoders] = attribute(TOKENS, model)
+
+    relp, up = graphs[None], graphs["up"]
+    assert torch.equal(relp.active_features, up.active_features)
+    torch.testing.assert_close(relp.activation_values, up.activation_values)
+    n_logits = len(up.logit_targets)
+    torch.testing.assert_close(relp.adjacency_matrix[-n_logits:], up.adjacency_matrix[-n_logits:])
+    n_features = len(up.selected_features)
+    assert not torch.allclose(relp.adjacency_matrix[:n_features], up.adjacency_matrix[:n_features])

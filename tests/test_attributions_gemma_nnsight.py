@@ -265,7 +265,11 @@ def verify_exact_reconstruction(model: NNSightReplacementModel, s, rtol=1e-5):
 def load_dummy_gemma_model(cfg: AutoConfig, mlp_neurons: bool = False) -> NNSightReplacementModel:
     if mlp_neurons:
         model = ReplacementModel.from_config(
-            cfg, MLPNeuronConfig(activation_topk=None, activation_threshold=None), backend="nnsight"
+            cfg,
+            MLPNeuronConfig(
+                activation_topk=None, activation_threshold=None, encoders="up"
+            ),  # intervention checks need exact edges; RelP edges are a linear rule
+            backend="nnsight",
         )
         assert isinstance(model, NNSightReplacementModel)
         for _, param in model.named_parameters():
@@ -386,7 +390,9 @@ def test_gemma_2_2b_mlp_neurons():
     s = "The National Digital Analytics Group (ND"
     model = ReplacementModel.from_pretrained_and_transcoders(
         "google/gemma-2-2b",
-        MLPNeuronConfig(activation_topk=None, activation_threshold=0.25),
+        MLPNeuronConfig(
+            activation_topk=None, activation_threshold=0.25, encoders="up"
+        ),  # intervention checks need exact edges; RelP edges are a linear rule
         backend="nnsight",
     )
     assert isinstance(model, NNSightReplacementModel)

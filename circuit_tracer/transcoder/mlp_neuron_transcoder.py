@@ -38,13 +38,19 @@ class MLPNeuronConfig(NamedTuple):
     # over activation_topk.
     activation_threshold: float | None
     scan_name: str | None = None
-    # The encoder vector of each active neuron of a gated MLP:
-    #   "up": the up-projection row;
-    #   "jacobian": the exact local Jacobian row of the activation;
+    # The encoder vector of each active neuron, i.e. what the edges into a neuron
+    # explain:
     #   "relp": the Jacobian row with the activation derivative frozen at the gate
     #     value, also used in the activation's backward
-    #     (RelP, https://arxiv.org/abs/2508.21258).
-    encoders: Encoders = "up"
+    #     (RelP, https://arxiv.org/abs/2508.21258). The rows sum to the activation
+    #     itself (with half_rule), so incoming edges have the neuron's sign.
+    #   "jacobian": the exact local Jacobian row of the activation;
+    #   "up": the up-projection row. Incoming edges then explain the up projection,
+    #     whose sign is opposite to the activation's wherever the gate value is
+    #     negative.
+    # None (default): "relp" for gated MLPs, "up" for ungated ones ("relp" and
+    # "jacobian" are only implemented for gated MLPs).
+    encoders: Encoders | None = None
     # Halve the Jacobian rows (corrects bilinear double-counting).
     # None: on for "relp", off otherwise.
     half_rule: bool | None = None
@@ -222,16 +228,15 @@ def build_mlp_transcoder_set(
             b_down=_detach(mlp.b_down),
             W_gate=_detach(mlp.W_gate),
         )
+        encoders = config.encoders or ("relp" if mlp.W_gate is not None else "up")
         if mlp.W_gate is not None:
-            if config.encoders == "relp" and mlp.b_up is not None and mlp.b_up.any():
+            if encoders == "relp" and mlp.b_up is not None and mlp.b_up.any():
                 raise NotImplementedError('encoders="relp" needs a gated MLP without an up bias')
             act_fn = GatedActivationFunction(
-                mlp.W_gate, mlp.act_fn, relp=config.encoders == "relp", half_rule=config.half_rule
+                mlp.W_gate, mlp.act_fn, relp=encoders == "relp", half_rule=config.half_rule
             )
-        elif config.encoders != "up":
-            raise NotImplementedError(
-                f'encoders="{config.encoders}" is only implemented for gated MLPs'
-            )
+        elif encoders != "up":
+            raise NotImplementedError(f'encoders="{encoders}" is only implemented for gated MLPs')
         else:
             act_fn = mlp.act_fn
         transcoders[layer] = MLPNeuronTranscoder(
@@ -243,7 +248,7 @@ def build_mlp_transcoder_set(
             layer,
             activation_threshold=config.activation_threshold,
             activation_topk=config.activation_topk,
-            encoders=config.encoders,
+            encoders=encoders,
         )
     return MLPNeuronTranscoderSet(
         transcoders,  # type: ignore[arg-type]

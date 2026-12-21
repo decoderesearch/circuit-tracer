@@ -210,6 +210,8 @@ def load_transcoders(
             activation_topk=config.get("activation_topk") or None,
             activation_threshold=config.get("activation_threshold") or None,
             scan_name=config.get("scan_name", config.get("scan")),
+            encoders=config.get("encoders"),
+            half_rule=config.get("half_rule"),
         )
     else:
         raise ValueError(f"Unknown model kind: {model_kind}")
