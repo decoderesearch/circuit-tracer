@@ -7,7 +7,7 @@ import pytest
 import torch
 import torch.nn as nn
 from tqdm import tqdm
-from transformer_lens import HookedTransformerConfig
+from transformer_lens import HookedTransformer, HookedTransformerConfig
 
 from circuit_tracer import Graph, ReplacementModel
 from circuit_tracer.attribution.attribute_transformerlens import attribute
@@ -405,6 +405,42 @@ def test_large_gemma_model():
 
         verify_token_and_error_edges(model, graph)
         verify_feature_edges(model, graph)
+
+
+def test_local_and_global_layers_keep_their_own_rope():
+    # Gemma 3 uses a different RoPE base in its local and global attention layers
+    cfg = HookedTransformerConfig(
+        n_layers=4,
+        d_model=8,
+        n_ctx=16,
+        d_head=4,
+        n_heads=2,
+        d_mlp=16,
+        d_vocab=16,
+        act_fn="gelu_pytorch_tanh",
+        normalization_type="RMS",
+        positional_embedding_type="rotary",
+        rotary_dim=4,
+        rotary_base=1000000,
+        rotary_base_local=10000,
+        use_local_attn=True,
+        window_size=8,
+        attn_types=["local", "global", "local", "global"],
+        gated_mlp=True,
+        final_rms=True,
+        use_normalization_before_and_after=True,
+        device=str(get_default_device()),
+    )
+    original = HookedTransformer(cfg)
+    model = load_dummy_gemma_model(cfg)
+
+    for original_block, block in zip(original.blocks, model.blocks):
+        assert torch.equal(block.attn.rotary_sin, original_block.attn.rotary_sin)  # type: ignore
+        assert torch.equal(block.attn.rotary_cos, original_block.attn.rotary_cos)  # type: ignore
+
+    # Layers of the same type still share one copy
+    assert model.blocks[0].attn.rotary_sin is model.blocks[2].attn.rotary_sin  # type: ignore
+    assert model.blocks[1].attn.rotary_sin is model.blocks[3].attn.rotary_sin  # type: ignore
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
