@@ -605,6 +605,7 @@ class TransformerLensReplacementModel(HookedTransformer):
 
         interventions_by_layer = defaultdict(list)
         for layer, pos, feature_idx, value in interventions:
+            layer = layer.item() if isinstance(layer, torch.Tensor) else layer
             interventions_by_layer[layer].append((pos, feature_idx, value))
 
         if using_past_kv_cache:
@@ -904,6 +905,11 @@ class TransformerLensReplacementModel(HookedTransformer):
 
         self.add_hook("unembed.hook_post", clear_and_add_hooks)
 
+        # generate() only takes tokens with a batch dimension, and returns tokens for them
+        # unless asked for text
+        if isinstance(inputs, torch.Tensor) and inputs.ndim == 1:
+            inputs = inputs.unsqueeze(0)
+        kwargs.setdefault("return_type", "str")
         generation: str = self.generate(inputs, **kwargs)  # type:ignore
         self.reset_hooks()
 
