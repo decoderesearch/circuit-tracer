@@ -699,6 +699,10 @@ class NNSightReplacementModel(TransformersModel):
                     # base deltas on original activations; don't let effects propagate
                     transcoder_activations = original_activations[layer].clone()  # type: ignore
                 else:
+                    # Wait for this layer to run before waiting at the barrier. While generating,
+                    # the block is also started for a step after the last one, which must not
+                    # stop at the barrier: no other block will reach it.
+                    self.get_feature_input_loc(layer).output
                     activation_barrier()
                     # recompute deltas based on current activations
                     transcoder_activations = (
@@ -808,7 +812,9 @@ class NNSightReplacementModel(TransformersModel):
 
         with self.trace() as tracer:
             activation_barrier = None if constrained_layers else tracer.barrier(2)
-            direct_effects_barrier = tracer.barrier(2) if constrained_layers else None
+            direct_effects_barrier = (
+                tracer.barrier(2) if constrained_layers and interventions else None
+            )
 
             with tracer.invoke(trace_inputs):
                 _, activation_cache = activation_fn(
@@ -943,7 +949,9 @@ class NNSightReplacementModel(TransformersModel):
 
         with self.generate(**kwargs) as tracer:
             activation_barrier = tracer.barrier(2)
-            direct_effects_barrier = tracer.barrier(2) if constrained_layers else None
+            direct_effects_barrier = (
+                tracer.barrier(2) if constrained_layers and interventions else None
+            )
 
             with tracer.invoke(trace_inputs):
                 for act_idx in tracer.iter[:]:
