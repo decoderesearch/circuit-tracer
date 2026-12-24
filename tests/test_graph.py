@@ -7,7 +7,12 @@ from transformer_lens import HookedTransformerConfig
 
 from circuit_tracer.attribution.targets import LogitTarget
 from circuit_tracer.frontend.graph_models import Node
-from circuit_tracer.graph import Graph, compute_edge_influence, compute_node_influence
+from circuit_tracer.graph import (
+    Graph,
+    compute_edge_influence,
+    compute_graph_scores,
+    compute_node_influence,
+)
 from circuit_tracer.utils import get_default_device
 
 
@@ -143,6 +148,38 @@ def test_small_graph():
 
     edge_influence_on_logits = compute_edge_influence(pruned_adjacency_matrix, logit_weights)
     assert torch.allclose(edge_influence_on_logits, post_pruning_edge_matrix)
+
+
+@pytest.mark.parametrize(
+    "error_share, expected_replacement, expected_completeness",
+    [(0.0, 1.0, 1.0), (0.25, 0.75, 6 / 7), (1.0, 0.0, 0.0)],
+)
+def test_graph_scores(error_share, expected_replacement, expected_completeness):
+    # nodes: feature, error, token, logit. The feature is fully explained by the token, and
+    # the logit gets error_share of its input from the error node, the rest from the feature.
+    adjacency_matrix = torch.zeros(4, 4)
+    adjacency_matrix[0, 2] = 1.0
+    adjacency_matrix[3, 0] = 1 - error_share
+    adjacency_matrix[3, 1] = error_share
+
+    graph = Graph(
+        input_string="a",
+        input_tokens=torch.tensor([0]),
+        active_features=torch.tensor([[0, 0, 0]]),
+        adjacency_matrix=adjacency_matrix,
+        cfg=HookedTransformerConfig(
+            n_layers=1, d_model=8, n_ctx=8, d_head=4, d_vocab=16, act_fn="relu"
+        ),
+        logit_targets=[LogitTarget(token_str="tok_0", vocab_idx=0)],
+        logit_probabilities=torch.tensor([1.0]),
+        selected_features=torch.tensor([0]),
+        activation_values=torch.tensor([1.0]),
+    )
+
+    # completeness: the logit has influence 1, the feature 1 - error_share
+    replacement_score, completeness_score = compute_graph_scores(graph)
+    assert replacement_score == pytest.approx(expected_replacement)
+    assert completeness_score == pytest.approx(expected_completeness)
 
 
 def test_graph_with_tensor_logit_targets():
