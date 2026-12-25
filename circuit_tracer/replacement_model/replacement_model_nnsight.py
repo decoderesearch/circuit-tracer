@@ -12,6 +12,7 @@ from nnsight.intervention.barrier import Barrier
 from nnsight import TransformersModel, Envoy, save, CONFIG as NNSIGHT_CONFIG
 
 from circuit_tracer.attribution.context_nnsight import AttributionContext
+from circuit_tracer.replacement_model.replacement_model import _zero_special_and_pad_positions
 from circuit_tracer.transcoder import TranscoderSet
 from circuit_tracer.transcoder.cross_layer_transcoder import CrossLayerTranscoder
 from circuit_tracer.utils import get_default_device
@@ -297,6 +298,7 @@ class NNSightReplacementModel(TransformersModel):
         sparse: bool = False,
         apply_activation_function: bool = True,
         append: bool = False,
+        attention_mask: torch.Tensor | None = None,
     ) -> tuple[
         list[torch.Tensor],
         Callable[
@@ -327,7 +329,11 @@ class NNSightReplacementModel(TransformersModel):
                 )
 
                 if not (append and len(activation_matrix[layer]) > 0):  # type:ignore
-                    transcoder_acts[self.zero_positions] = 0
+                    transcoder_acts = _zero_special_and_pad_positions(
+                        transcoder_acts,
+                        self.zero_positions,
+                        attention_mask=attention_mask,
+                    )
 
                 if sparse:
                     transcoder_acts = transcoder_acts.to_sparse()
@@ -367,23 +373,39 @@ class NNSightReplacementModel(TransformersModel):
         inputs: str | torch.Tensor,
         sparse: bool = False,
         apply_activation_function: bool = True,
+        attention_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Get the transcoder activations for a given prompt
+        """Get the transcoder activations for a given prompt or batch of token tensors
 
         Args:
             inputs (str | torch.Tensor): The inputs you want to get activations over
             sparse (bool, optional): Whether to return a sparse tensor of activations.
                 Useful if d_transcoder is large. Defaults to False.
+            apply_activation_function (bool, optional): Whether to apply the transcoder
+                activation function. Defaults to True.
+            attention_mask (torch.Tensor | None, optional): Optional padding mask with ``1`` for
+                real tokens and ``0`` for padding. Defaults to None.
 
         Returns:
             tuple[torch.Tensor, torch.Tensor]: the model logits on the inputs and the
                 associated activation cache
         """
+        if isinstance(inputs, torch.Tensor) and inputs.ndim == 2 and inputs.shape[0] > 1:
+            trace_inputs = inputs.to(self.device)
+        else:
+            trace_inputs = self._trace_input_tokens(inputs)
+        trace_kwargs = {}
+        resolved_mask = attention_mask
+        if resolved_mask is not None:
+            resolved_mask = resolved_mask.to(self.device)
+            trace_kwargs["attention_mask"] = resolved_mask
+
         _, fetch_activations = self.get_activation_fn(
-            sparse=sparse, apply_activation_function=apply_activation_function
+            sparse=sparse,
+            apply_activation_function=apply_activation_function,
+            attention_mask=resolved_mask,
         )
-        trace_inputs = self._trace_input_tokens(inputs)
-        with torch.inference_mode(), self.trace(trace_inputs):
+        with torch.inference_mode(), self.trace(trace_inputs, **trace_kwargs):
             logits, activation_cache = fetch_activations()  # type:ignore
             logits = save(logits)  # type: ignore
             activation_cache = save(activation_cache)  # type: ignore
