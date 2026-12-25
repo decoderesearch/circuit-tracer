@@ -13,6 +13,65 @@ from circuit_tracer.utils.hf_utils import load_transcoder_from_hub
 Backend = Literal["nnsight", "transformerlens"]
 
 
+def _zero_special_and_pad_positions(
+    activations: torch.Tensor,
+    zero_positions: slice,
+    attention_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Zero special-token positions (shifted past leading padding) and pad positions.
+
+    Works for both unbatched ``(pos, d_transcoder)`` and batched
+    ``(batch, pos, d_transcoder)`` activation tensors without indexing the batch axis.
+    """
+    if activations.ndim < 2:
+        raise ValueError(
+            f"Expected activations with at least 2 dimensions, got shape {tuple(activations.shape)}"
+        )
+
+    if attention_mask is None:
+        if activations.ndim == 2:
+            activations[zero_positions, :] = 0
+        else:
+            activations[:, zero_positions, :] = 0
+        return activations
+
+    mask = attention_mask.to(device=activations.device, dtype=torch.bool)
+    if activations.ndim == 2:
+        if mask.ndim == 2 and mask.shape[0] == 1:
+            mask = mask.squeeze(0)
+        if mask.ndim != 1 or mask.shape[0] != activations.shape[0]:
+            raise ValueError(
+                f"attention_mask shape {tuple(attention_mask.shape)} does not match "
+                f"activations shape {tuple(activations.shape)}"
+            )
+    else:
+        if mask.ndim == 1 and activations.shape[0] == 1:
+            mask = mask.unsqueeze(0)
+        if mask.shape != activations.shape[:2]:
+            raise ValueError(
+                f"attention_mask shape {tuple(attention_mask.shape)} does not match "
+                f"activations batch/pos shape {tuple(activations.shape[:2])}"
+            )
+
+    valid_pos = mask.to(dtype=torch.long).cumsum(dim=-1) - 1
+    start = 0 if zero_positions.start is None else zero_positions.start
+    stop = zero_positions.stop
+    step = 1 if zero_positions.step is None else zero_positions.step
+    if start < 0 or (stop is not None and stop < 0) or step <= 0:
+        raise ValueError(
+            f"Unsupported zero_positions slice for masked activations: {zero_positions}"
+        )
+
+    special_mask = mask & (valid_pos >= start)
+    if stop is not None:
+        special_mask = special_mask & (valid_pos < stop)
+    if step != 1:
+        special_mask = special_mask & (((valid_pos - start) % step) == 0)
+
+    to_zero = (~mask) | special_mask
+    return activations.masked_fill(to_zero.unsqueeze(-1), 0)
+
+
 class ReplacementModel:
     """
     Unified ReplacementModel interface that supports both nnsight and transformerlens backends.
