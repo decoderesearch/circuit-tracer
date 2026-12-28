@@ -23,16 +23,11 @@ def _zero_special_and_pad_positions(
     Works for both unbatched ``(pos, d_transcoder)`` and batched
     ``(batch, pos, d_transcoder)`` activation tensors without indexing the batch axis.
     """
-    if activations.ndim < 2:
-        raise ValueError(
-            f"Expected activations with at least 2 dimensions, got shape {tuple(activations.shape)}"
-        )
+    if activations.ndim not in (2, 3):
+        raise ValueError(f"Expected 2-D or 3-D activations, got shape {tuple(activations.shape)}")
 
     if attention_mask is None:
-        if activations.ndim == 2:
-            activations[zero_positions, :] = 0
-        else:
-            activations[:, zero_positions, :] = 0
+        activations[..., zero_positions, :] = 0
         return activations
 
     mask = attention_mask.to(device=activations.device, dtype=torch.bool)
@@ -69,7 +64,7 @@ def _zero_special_and_pad_positions(
         special_mask = special_mask & (((valid_pos - start) % step) == 0)
 
     to_zero = (~mask) | special_mask
-    return activations.masked_fill(to_zero.unsqueeze(-1), 0)
+    return activations.masked_fill_(to_zero.unsqueeze(-1), 0)
 
 
 class ReplacementModel:

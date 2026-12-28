@@ -9,8 +9,12 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformer_lens import HookedTransformer, HookedTransformerConfig
-from transformer_lens import utils as tl_utils
 from transformer_lens.hook_points import HookPoint
+
+try:
+    from transformer_lens.utilities import get_attention_mask as tl_get_attention_mask
+except ImportError:
+    from transformer_lens.utils import get_attention_mask as tl_get_attention_mask
 
 from circuit_tracer.attribution.context_transformerlens import AttributionContext
 from circuit_tracer.replacement_model.replacement_model import _zero_special_and_pad_positions
@@ -336,38 +340,32 @@ class TransformerLensReplacementModel(HookedTransformer):
             attention_mask (torch.Tensor | None, optional): Optional padding mask with ``1`` for
                 real tokens and ``0`` for padding. When omitted for batched inputs and the
                 tokenizer defines ``pad_token_id``, it is inferred via
-                ``transformer_lens.utils.get_attention_mask``. Defaults to None.
+                ``transformer_lens.utilities.get_attention_mask``. Defaults to None.
 
         Returns:
             tuple[torch.Tensor, torch.Tensor]: the model logits on the inputs and the
                 associated activation cache
         """
         tokenizer = self.tokenizer
-        if isinstance(inputs, Sequence) and not isinstance(inputs, str):
+        if isinstance(inputs, Sequence) and not isinstance(inputs, (str, bytes)):
             assert tokenizer is not None, "Must provide a tokenizer if passing strings to the model"
             model_inputs: str | torch.Tensor = self.to_tokens(list(inputs))
-            if attention_mask is None and tokenizer.pad_token_id is not None:
-                attention_mask = tl_utils.get_attention_mask(
-                    tokenizer,
-                    model_inputs,
-                    self.cfg.default_prepend_bos,
-                )
-        elif isinstance(inputs, torch.Tensor):
-            model_inputs = inputs
-            if (
-                inputs.ndim == 2
-                and inputs.shape[0] > 1
-                and attention_mask is None
-                and tokenizer is not None
-                and tokenizer.pad_token_id is not None
-            ):
-                attention_mask = tl_utils.get_attention_mask(
-                    tokenizer,
-                    inputs,
-                    self.cfg.default_prepend_bos,
-                )
         else:
             model_inputs = inputs
+
+        if (
+            attention_mask is None
+            and isinstance(model_inputs, torch.Tensor)
+            and model_inputs.ndim == 2
+            and model_inputs.shape[0] > 1
+            and tokenizer is not None
+            and tokenizer.pad_token_id is not None
+        ):
+            attention_mask = tl_get_attention_mask(
+                tokenizer,
+                model_inputs,
+                self.cfg.default_prepend_bos,
+            )
 
         activation_cache, activation_hooks = self._get_activation_caching_hooks(
             sparse=sparse,

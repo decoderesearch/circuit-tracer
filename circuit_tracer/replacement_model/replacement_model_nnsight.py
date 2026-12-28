@@ -390,7 +390,11 @@ class NNSightReplacementModel(TransformersModel):
             tuple[torch.Tensor, torch.Tensor]: the model logits on the inputs and the
                 associated activation cache
         """
-        if isinstance(inputs, torch.Tensor) and inputs.ndim == 2 and inputs.shape[0] > 1:
+        if (
+            isinstance(inputs, torch.Tensor)
+            and inputs.ndim == 2
+            and (inputs.shape[0] > 1 or attention_mask is not None)
+        ):
             trace_inputs = inputs.to(self.device)
         else:
             trace_inputs = self._trace_input_tokens(inputs)
