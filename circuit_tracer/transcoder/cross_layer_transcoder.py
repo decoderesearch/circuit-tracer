@@ -465,22 +465,21 @@ def load_clt(
     act_fn = "jump_relu" if "activation_function.threshold" in state_dict else "relu"
 
     # Create instance and load state dict
-    with torch.device("meta"):
-        instance = CrossLayerTranscoder(
-            n_layers,
-            d_transcoder,
-            d_model,
-            activation_function=act_fn,
-            skip_connection=state_dict.get("W_skip") is not None,
-            lazy_decoder=lazy_decoder,
-            lazy_encoder=lazy_encoder,
-            feature_input_hook=feature_input_hook,
-            feature_output_hook=feature_output_hook,
-            scan_name=scan_name,
-            device=torch.device("meta"),
-            dtype=dtype,
-            clt_path=clt_path,
-        )
+    instance = CrossLayerTranscoder(
+        n_layers,
+        d_transcoder,
+        d_model,
+        activation_function=act_fn,
+        skip_connection=state_dict.get("W_skip") is not None,
+        lazy_decoder=lazy_decoder,
+        lazy_encoder=lazy_encoder,
+        feature_input_hook=feature_input_hook,
+        feature_output_hook=feature_output_hook,
+        scan_name=scan_name,
+        device=torch.device("meta"),
+        dtype=dtype,
+        clt_path=clt_path,
+    )
 
     instance.load_state_dict(state_dict, assign=True)
 
@@ -569,21 +568,20 @@ def load_gemma_scope_2_clt(
         state_dict["W_skip"] = state_dict_raw["affine_skip_connection"]
 
     # Create instance
-    with torch.device("meta"):
-        instance = CrossLayerTranscoder(
-            n_layers,
-            d_transcoder,
-            d_model,
-            activation_function="jump_relu",
-            skip_connection=("W_skip" in state_dict),
-            lazy_decoder=False,
-            lazy_encoder=False,
-            feature_input_hook=feature_input_hook,
-            feature_output_hook=feature_output_hook,
-            scan_name=scan_name,
-            device=torch.device("meta"),
-            dtype=dtype,
-        )
+    instance = CrossLayerTranscoder(
+        n_layers,
+        d_transcoder,
+        d_model,
+        activation_function="jump_relu",
+        skip_connection=("W_skip" in state_dict),
+        lazy_decoder=False,
+        lazy_encoder=False,
+        feature_input_hook=feature_input_hook,
+        feature_output_hook=feature_output_hook,
+        scan_name=scan_name,
+        device=torch.device("meta"),
+        dtype=dtype,
+    )
 
     instance.load_state_dict(state_dict, assign=True)
 
