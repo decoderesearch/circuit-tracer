@@ -15,6 +15,13 @@ window.initFeatureExamples = function({containerSel, showLogits=true, showExampl
 
   var indexFileExistsCache = new Map()
 
+  // Preset scans from the first release, whose features now live on HuggingFace.
+  // Their graphs number features as layer * layerOffset + index.
+  var legacyScans = {
+    'gemma-2-2b': {hfScan: 'mwhanna/gemma-scope-transcoders', layerOffset: 1e5},
+    'llama-3-131k-relu': {hfScan: 'mntss/transcoder-Llama-3.2-1B', layerOffset: 1e6},
+  }
+
   // set up dom and render fns
   var sel = containerSel.html('').append('div.feature-examples')
   if (visState.showLogits) sel.append('div.feature-example-logits')
@@ -71,8 +78,7 @@ window.initFeatureExamples = function({containerSel, showLogits=true, showExampl
     return promise
   }
 
-  async function loadFeatureFromBinary(scan, featureIndex) {
-    const [layerIdx, featIdx] = util.cantorUnpair(featureIndex)
+  async function loadFeatureFromBinary(scan, layerIdx, featIdx) {
     const indexData = await util.getFile(featureUrl(scan, 'index.json.gz'))
     const offsets = indexData[layerIdx]['offsets']
     const binFilename = indexData[layerIdx]['filename']
@@ -80,7 +86,7 @@ window.initFeatureExamples = function({containerSel, showLogits=true, showExampl
     const endByte = offsets[featIdx + 1]
     
     if (!binFilename || !offsets) {
-      throw new Error(`Feature ${featureIndex} not found in index`)
+      throw new Error(`Feature ${layerIdx}/${featIdx} not found in index`)
     }
 
     return await util.getFile(featureUrl(scan, binFilename), true, 'bin', `bytes=${startByte}-${endByte}`)
@@ -91,7 +97,10 @@ window.initFeatureExamples = function({containerSel, showLogits=true, showExampl
     if (scan.startsWith('./')) {
       var feature = await  util.getFile(`${scan}/${featureIndex}.json`)
     } else if (scan.startsWith('/') || scan.startsWith('./') || await indexFileExists(scan)){
-      var feature = await loadFeatureFromBinary(scan, featureIndex)
+      var feature = await loadFeatureFromBinary(scan, ...util.cantorUnpair(featureIndex))
+    } else if (legacyScans[scan]) {
+      const {hfScan, layerOffset} = legacyScans[scan]
+      var feature = await loadFeatureFromBinary(hfScan, Math.floor(featureIndex / layerOffset), featureIndex % layerOffset)
     } else {
       var feature = await  util.getFile(`./features/${scan}/${featureIndex}.json`)
     }
