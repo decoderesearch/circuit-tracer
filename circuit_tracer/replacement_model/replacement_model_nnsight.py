@@ -998,7 +998,7 @@ class NNSightReplacementModel(TransformersModel):
             with tracer.invoke():
                 out = save(tracer.result)
         return (
-            str(tokenizer.decode(out.squeeze(0))),
+            str(tokenizer.decode(out.squeeze(0), skip_special_tokens=True)),
             torch.cat(all_logits, dim=0),
             (activation_cache[0] if return_activations else None),
         )
