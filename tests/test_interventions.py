@@ -2,8 +2,15 @@ import gc
 
 import pytest
 import torch
+from transformer_lens import HookedTransformerConfig
+from transformers import LlamaConfig
 
 from circuit_tracer import ReplacementModel
+from circuit_tracer.utils import get_default_device
+from tests.test_attributions_llama import load_dummy_llama_model as load_dummy_llama_model_tl
+from tests.test_attributions_llama_nnsight import (
+    load_dummy_llama_model as load_dummy_llama_model_nnsight,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -11,6 +18,100 @@ def cleanup_cuda():
     yield
     torch.cuda.empty_cache()
     gc.collect()
+
+
+def load_small_nnsight_model():
+    cfg = LlamaConfig(
+        num_hidden_layers=2,
+        hidden_size=8,
+        intermediate_size=16,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        vocab_size=50257,
+        architectures=["LlamaForCausalLM"],
+        eos_token_id=None,
+    )
+    cfg._name_or_path = "gpt2"  # any ungated tokenizer
+    return load_dummy_llama_model_nnsight(cfg, k=4)  # type: ignore
+
+
+def test_open_ended_generation_from_layer_0_nnsight():
+    model = load_small_nnsight_model()
+    s = torch.tensor([50256, 3, 4, 3, 2, 5])  # starts with a special token
+    interventions = [(0, slice(2, None), 1, 5.0), (1, slice(2, None), 3, 5.0)]
+
+    _, logits, activations = model.feature_intervention_generate(
+        s, interventions, do_sample=False, max_new_tokens=3
+    )
+    assert logits.shape == (3, 50257)
+    assert activations is not None
+
+    # The first generated token sees the same intervention as a single forward pass
+    expected_logits, _ = model.feature_intervention(s, interventions)
+    assert torch.allclose(logits[0], expected_logits[0, -1], atol=1e-4, rtol=1e-4)
+
+
+def test_constrained_layers_without_interventions_nnsight():
+    model = load_small_nnsight_model()
+    s = torch.tensor([50256, 3, 4, 3, 2, 5])  # starts with a special token
+    expected_logits, expected_activations = model.get_activations(s)
+
+    logits, activations = model.feature_intervention(s, [], constrained_layers=range(2))
+    assert torch.allclose(logits, expected_logits)
+    assert activations is not None
+    assert torch.allclose(activations, expected_activations)
+
+    _, generated_logits, _ = model.feature_intervention_generate(
+        s, [], constrained_layers=range(2), do_sample=False, max_new_tokens=2
+    )
+    assert torch.allclose(generated_logits[0], expected_logits[0, -1], atol=1e-4, rtol=1e-4)
+
+
+def load_small_tl_model():
+    cfg = HookedTransformerConfig(
+        n_layers=2,
+        d_model=8,
+        n_ctx=16,
+        d_head=4,
+        n_heads=2,
+        d_mlp=16,
+        d_vocab=50257,
+        tokenizer_name="gpt2",
+        act_fn="silu",
+        normalization_type="RMS",
+        positional_embedding_type="rotary",
+        rotary_dim=4,
+        gated_mlp=True,
+        final_rms=True,
+        device=str(get_default_device()),
+    )
+    return load_dummy_llama_model_tl(cfg, k=4)
+
+
+def test_tensor_layer_without_activations_tl():
+    model = load_small_tl_model()
+    s = torch.tensor([50256, 3, 4, 3, 2, 5])  # starts with a special token
+
+    expected_logits, _ = model.feature_intervention(s, [(1, 2, 3, 5.0)], return_activations=False)
+    logits, _ = model.feature_intervention(
+        s, [(torch.tensor(1), 2, 3, 5.0)], return_activations=False
+    )
+    assert torch.allclose(logits, expected_logits)
+
+
+def test_generation_from_1d_tokens_tl():
+    model = load_small_tl_model()
+    s = torch.tensor([50256, 3, 4, 3, 2, 5])  # starts with a special token
+    interventions = [(0, slice(2, None), 1, 5.0)]
+
+    text, logits, _ = model.feature_intervention_generate(
+        s, interventions, do_sample=False, max_new_tokens=3, verbose=False
+    )
+    assert isinstance(text, str)
+    assert logits.shape == (3, 50257)
+
+    expected_logits, _ = model.feature_intervention(s, interventions)
+    assert torch.allclose(logits[0], expected_logits[0, -1], atol=1e-4, rtol=1e-4)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
