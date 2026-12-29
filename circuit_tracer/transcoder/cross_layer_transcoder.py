@@ -527,7 +527,7 @@ def load_gemma_scope_2_clt(
     #     state_dict_raw = {k: f.get_tensor(k) for k in f.keys()}
 
     params_list = []
-    for layer_idx in range(max(paths.keys())):
+    for layer_idx in range(max(paths) + 1):
         params = load_file(paths[layer_idx], device=device.type)
         params_list.append(params)
 
