@@ -439,8 +439,9 @@ def load_gemma_scope_transcoder(
 
     # JumpReLU; will get loaded via load_state_dict
     activation_function = JumpReLU(param_dict["activation_function.threshold"], 0.1)
-    with torch.device("meta"):
-        transcoder = SingleLayerTranscoder(d_model, d_transcoder, activation_function, layer)
+    transcoder = SingleLayerTranscoder(
+        d_model, d_transcoder, activation_function, layer, device=torch.device("meta")
+    )
     transcoder.load_state_dict(param_dict, assign=True)
     return transcoder
 
@@ -485,17 +486,17 @@ def load_transcoder(
     else:
         activation_function = activation_fn
 
-    with torch.device("meta"):
-        transcoder = SingleLayerTranscoder(
-            d_model,
-            d_sae,
-            activation_function,
-            layer,
-            skip_connection=param_dict.get("W_skip") is not None,
-            transcoder_path=path,
-            lazy_encoder=lazy_encoder,
-            lazy_decoder=lazy_decoder,
-        )
+    transcoder = SingleLayerTranscoder(
+        d_model,
+        d_sae,
+        activation_function,
+        layer,
+        skip_connection=param_dict.get("W_skip") is not None,
+        transcoder_path=path,
+        lazy_encoder=lazy_encoder,
+        lazy_decoder=lazy_decoder,
+        device=torch.device("meta"),
+    )
     transcoder.load_state_dict(param_dict, assign=True)
     return transcoder.to(device, dtype)
 
@@ -556,14 +557,14 @@ def load_gemma_scope_2_transcoder(
 
     activation_function = JumpReLU(param_dict["activation_function.threshold"], 0.1)
 
-    with torch.device("meta"):
-        transcoder = SingleLayerTranscoder(
-            d_model,
-            d_transcoder,
-            activation_function,
-            layer,
-            skip_connection="W_skip" in param_dict,
-        )
+    transcoder = SingleLayerTranscoder(
+        d_model,
+        d_transcoder,
+        activation_function,
+        layer,
+        skip_connection="W_skip" in param_dict,
+        device=torch.device("meta"),
+    )
 
     transcoder.load_state_dict(param_dict, assign=True)
     return transcoder

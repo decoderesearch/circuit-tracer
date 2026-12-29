@@ -103,3 +103,26 @@ def test_checkpoint_rejects_inconsistent_skip_weights(tmp_path, make_clt, missin
 
     with pytest.raises(ValueError, match="Inconsistent skip weights"):
         load_clt(str(tmp_path), device=torch.device("cpu"))
+
+
+@pytest.mark.parametrize("lazy_decoder", [False, True])
+def test_load_clt_builds_placeholder_weights_on_meta(tmp_path, make_clt, monkeypatch, lazy_decoder):
+    make_clt(False).to_safetensors(str(tmp_path / "original"))
+
+    placeholder_devices = set()
+    real_init = CrossLayerTranscoder.__init__
+
+    def recording_init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        placeholder_devices.update(p.device.type for p in self.parameters())
+
+    monkeypatch.setattr(CrossLayerTranscoder, "__init__", recording_init)
+    loaded = load_clt(
+        str(tmp_path / "original"),
+        lazy_decoder=lazy_decoder,
+        device=torch.device("cpu"),
+        dtype=torch.float64,
+    )
+
+    assert placeholder_devices == {"meta"}
+    assert {p.device.type for p in loaded.parameters()} == {"cpu"}
