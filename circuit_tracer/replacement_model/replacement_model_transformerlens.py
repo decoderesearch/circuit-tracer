@@ -414,7 +414,7 @@ class TransformerLensReplacementModel(HookedTransformer):
         ]
         candidate_bos_token_ids += self.tokenizer.all_special_ids  # type: ignore
 
-        dummy_bos_token_id = next(filter(None, candidate_bos_token_ids))
+        dummy_bos_token_id = next((t for t in candidate_bos_token_ids if t is not None), None)
         if dummy_bos_token_id is None:
             warnings.warn(
                 "No suitable special token found for BOS token replacement. The first token will be ignored."
@@ -622,10 +622,13 @@ class TransformerLensReplacementModel(HookedTransformer):
             n_pos = original_activations.size(1)
         else:
             original_activations, freeze_hooks = [], []
+            # n_pos must match the sequence that self(inputs) runs on: to_tokens may
+            # prepend a BOS that the bare tokenizer does not add, and a (1, n_pos)
+            # tensor is a valid single-sequence input
             if isinstance(inputs, torch.Tensor):
-                n_pos = inputs.size(0)
+                n_pos = inputs.size(-1)
             else:
-                n_pos = len(self.tokenizer(inputs).input_ids)  # type: ignore
+                n_pos = self.to_tokens(inputs).size(-1)
 
         layer_deltas = torch.zeros(
             [self.cfg.n_layers, n_pos, self.cfg.d_model],
