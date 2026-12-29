@@ -471,6 +471,7 @@ def load_clt(
             feature_input_hook=feature_input_hook,
             feature_output_hook=feature_output_hook,
             scan_name=scan_name,
+            device=torch.device("meta"),
             dtype=dtype,
             clt_path=clt_path,
         )
@@ -574,6 +575,7 @@ def load_gemma_scope_2_clt(
             feature_input_hook=feature_input_hook,
             feature_output_hook=feature_output_hook,
             scan_name=scan_name,
+            device=torch.device("meta"),
             dtype=dtype,
         )
 
