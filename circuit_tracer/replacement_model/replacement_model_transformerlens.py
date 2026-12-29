@@ -913,8 +913,11 @@ class TransformerLensReplacementModel(HookedTransformer):
         if isinstance(inputs, torch.Tensor) and inputs.ndim == 1:
             inputs = inputs.unsqueeze(0)
         kwargs.setdefault("return_type", "str")
-        generation: str = self.generate(inputs, **kwargs)  # type:ignore
-        self.reset_hooks()
+        try:
+            generation: str = self.generate(inputs, **kwargs)  # type:ignore
+        finally:
+            # also when generation fails or is interrupted, so the intervention doesn't stay on
+            self.reset_hooks()
 
         logits = torch.cat((logit_cache[0][:, -1:], *open_ended_logits), dim=1)  # type:ignore
 

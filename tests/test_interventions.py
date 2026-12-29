@@ -1,11 +1,16 @@
 import gc
+from copy import deepcopy
+from typing import Any
 
 import pytest
 import torch
 from transformer_lens import HookedTransformerConfig
-from transformers import LlamaConfig
+from transformer_lens.pretrained.weight_conversions.qwen3 import convert_qwen3_weights
+from transformers import LlamaConfig, Qwen3Config
 
 from circuit_tracer import ReplacementModel
+from circuit_tracer.transcoder import SingleLayerTranscoder, TranscoderSet
+from circuit_tracer.transcoder.activation_functions import TopK
 from circuit_tracer.utils import get_default_device
 from tests.test_attributions_llama import load_dummy_llama_model as load_dummy_llama_model_tl
 from tests.test_attributions_llama_nnsight import (
@@ -112,6 +117,104 @@ def test_generation_from_1d_tokens_tl():
 
     expected_logits, _ = model.feature_intervention(s, interventions)
     assert torch.allclose(logits[0], expected_logits[0, -1], atol=1e-4, rtol=1e-4)
+
+
+def test_failed_generation_removes_hooks_tl():
+    model = load_small_tl_model()
+    s = torch.tensor([50256, 3, 4, 3, 2, 5])  # starts with a special token
+    clean_logits = model(s)
+
+    with pytest.raises(AssertionError, match="return_type"):
+        model.feature_intervention_generate(
+            s, [(0, slice(2, None), 1, 5.0)], return_type="invalid", verbose=False
+        )
+    assert torch.allclose(model(s), clean_logits)
+
+
+def test_generated_text_has_no_special_tokens_nnsight():
+    model = load_small_nnsight_model()
+    s = torch.tensor([50256, 3, 4, 3, 2, 5])  # starts with a special token
+    text, _, _ = model.feature_intervention_generate(s, [], do_sample=False, max_new_tokens=1)
+    assert text.startswith(model.tokenizer.decode(s[1:]))  # type: ignore
+
+
+def load_small_qwen3_models():
+    """The same random Qwen3 model and transcoders, in both backends"""
+    transcoders = {
+        layer: SingleLayerTranscoder(8, 32, TopK(4), layer, skip_connection=True)
+        for layer in range(2)
+    }
+    for transcoder in transcoders.values():
+        for param in transcoder.parameters():
+            torch.nn.init.uniform_(param, a=-1, b=1)
+
+    def transcoder_set():
+        return TranscoderSet(
+            deepcopy(transcoders),
+            feature_input_hook="mlp.hook_in",
+            feature_output_hook="mlp.hook_out",
+        )
+
+    hf_cfg = Qwen3Config(
+        num_hidden_layers=2,
+        hidden_size=8,
+        intermediate_size=16,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=4,
+        vocab_size=50257,
+        architectures=["Qwen3ForCausalLM"],
+        tie_word_embeddings=False,
+    )
+    hf_cfg._name_or_path = "gpt2"  # any ungated tokenizer
+    model_nnsight = ReplacementModel.from_config(hf_cfg, transcoder_set(), backend="nnsight")
+    for name, param in model_nnsight._module.named_parameters():  # type: ignore
+        if "transcoder" not in name:
+            torch.nn.init.uniform_(param, a=-1, b=1)
+
+    cfg = HookedTransformerConfig(
+        n_layers=2,
+        d_model=8,
+        n_ctx=16,
+        d_head=4,
+        n_heads=2,
+        n_key_value_heads=2,
+        d_mlp=16,
+        d_vocab=50257,
+        tokenizer_name="gpt2",
+        act_fn="silu",
+        normalization_type="RMS",
+        eps=1e-6,
+        positional_embedding_type="rotary",
+        rotary_dim=4,
+        gated_mlp=True,
+        final_rms=True,
+        use_qk_norm=True,
+        device=str(get_default_device()),
+    )
+    model_tl = ReplacementModel.from_config(cfg, transcoder_set())
+    weights = convert_qwen3_weights(model_nnsight._module, cfg)
+    # the replacement model wraps the MLPs and the unembedding
+    names = {
+        n.replace("old_mlp.", "").replace("old_unembed.", ""): n for n in model_tl.state_dict()
+    }
+    model_tl.load_state_dict({names[k]: v for k, v in weights.items()}, strict=False)
+    return model_tl, model_nnsight
+
+
+def test_constrained_generation_same_across_backends_qwen3():
+    # The keys computed while the layers are constrained are cached, so later tokens only agree if
+    # both backends freeze the q_norm / k_norm denominators
+    model_tl, model_nnsight = load_small_qwen3_models()
+    s = torch.tensor([50256, 3, 4, 3, 2, 5])  # starts with a special token
+    interventions = [(0, slice(2, None), 1, 5.0), (1, slice(2, None), 3, 5.0)]
+    kwargs: dict[str, Any] = dict(constrained_layers=range(2), do_sample=False, max_new_tokens=4)
+
+    _, logits_tl, _ = model_tl.feature_intervention_generate(
+        s, interventions, stop_at_eos=False, verbose=False, **kwargs
+    )
+    _, logits_nnsight, _ = model_nnsight.feature_intervention_generate(s, interventions, **kwargs)
+    assert torch.allclose(logits_tl.cpu(), logits_nnsight.cpu(), atol=1e-3, rtol=1e-3)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")

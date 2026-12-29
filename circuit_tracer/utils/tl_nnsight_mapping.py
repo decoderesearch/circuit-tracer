@@ -156,6 +156,8 @@ qwen_3_mapping = TransformerLens_NNSight_Mapping(
     attention_location_pattern=f"model.layers[{{layer}}].self_attn.source.{_ATTN_INTERFACE_CALL}.source.nn_functional_dropout_0",
     layernorm_scale_location_patterns=[
         "model.layers[{layer}].input_layernorm.source.mean_0",
+        "model.layers[{layer}].self_attn.q_norm.source.mean_0",
+        "model.layers[{layer}].self_attn.k_norm.source.mean_0",
         "model.layers[{layer}].post_attention_layernorm.source.mean_0",
         "model.norm.source.mean_0",
     ],
