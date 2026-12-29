@@ -221,12 +221,16 @@ def compute_edge_influence(pruned_matrix: torch.Tensor, logit_weights: torch.Ten
 def find_threshold(scores: torch.Tensor, threshold: float):
     # Find score threshold that keeps the desired fraction of total influence
     sorted_scores = torch.sort(scores, descending=True).values
+    n_nonzero = int((sorted_scores > 0).sum().item())
+    if n_nonzero == 0:
+        # nothing carries influence, so there is nothing to keep (a zero cut-off would keep
+        # every (non-)edge)
+        return sorted_scores.new_tensor(float("inf"))
     cumulative_score = torch.cumsum(sorted_scores, dim=0) / torch.sum(sorted_scores)
     threshold_index: int = int(torch.searchsorted(cumulative_score, threshold).item())
     # make sure we don't go past the last non-zero score (only really happens at threshold=1.0,
     # when cumsum and sum round differently); a zero cut-off would keep every (non-)edge
-    n_nonzero = int((sorted_scores > 0).sum().item())
-    threshold_index = min(threshold_index, max(n_nonzero - 1, 0))
+    threshold_index = min(threshold_index, n_nonzero - 1)
     return sorted_scores[threshold_index]
 
 
