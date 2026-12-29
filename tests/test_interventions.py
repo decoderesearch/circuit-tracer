@@ -490,9 +490,8 @@ if __name__ == "__main__":
     test_intervention_generate_sparse_nnsight()
 
 
-def load_tiny_gpt2_model():
-    """Random 2-layer model with the GPT-2 tokenizer, which does not add a BOS token
-    itself (TransformerLens's to_tokens prepends one)."""
+def load_tiny_gpt2_model(default_prepend_bos: bool = True):
+    """Random 2-layer model with the GPT-2 tokenizer."""
     cfg = HookedTransformerConfig(
         n_layers=2,
         d_model=16,
@@ -506,7 +505,7 @@ def load_tiny_gpt2_model():
         tokenizer_name="gpt2",
         model_name="tiny-gpt2",
         original_architecture="GPT2LMHeadModel",
-        default_prepend_bos=True,
+        default_prepend_bos=default_prepend_bos,
         device="cpu",
     )
     transcoders = {
@@ -525,14 +524,16 @@ def load_tiny_gpt2_model():
     return model
 
 
-def test_intervention_without_freeze_string_input_tl():
-    model = load_tiny_gpt2_model()
+# Whether the bare GPT-2 tokenizer adds a BOS token depends on the transformers version (v5 does,
+# v4 does not), while to_tokens follows default_prepend_bos. Testing both values means that the two
+# lengths differ in one of the cases, whichever version is installed.
+@pytest.mark.parametrize("default_prepend_bos", [True, False])
+def test_intervention_without_freeze_string_input_tl(default_prepend_bos):
+    model = load_tiny_gpt2_model(default_prepend_bos)
     s = "The capital of France is"
     interventions = [(0, 2, 3, 5.0)]
 
-    # to_tokens prepends BOS, the bare GPT-2 tokenizer does not
     tokens = model.to_tokens(s)[0]
-    assert len(tokens) == len(model.tokenizer(s).input_ids) + 1  # type: ignore
 
     logits_str, _ = model.feature_intervention(s, interventions, freeze_attention=False)
     logits_tok, _ = model.feature_intervention(tokens, interventions, freeze_attention=False)
