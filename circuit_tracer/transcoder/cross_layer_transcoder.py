@@ -339,13 +339,7 @@ class CrossLayerTranscoder(torch.nn.Module):
 
     def forward(self, x):
         features = self.encode(x).to_sparse()
-        decoded = self.decode(features)
-
-        if self.W_skip is not None:
-            skip = x @ self.W_skip
-            decoded = decoded + skip
-
-        return decoded
+        return self.decode(features, x)
 
     def compute_attribution_components(self, inputs, zero_positions: slice = slice(0, 1)):
         """Extract active features and their encoder/decoder vectors for attribution.
