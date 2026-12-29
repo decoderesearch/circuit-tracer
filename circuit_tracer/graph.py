@@ -357,7 +357,9 @@ def compute_graph_scores(graph: Graph) -> tuple[float, float]:
     replacement_score = token_influence / (token_influence + error_influence)
 
     non_error_fractions = 1 - normalized_matrix[:, error_start:error_end].sum(dim=-1)
-    output_influence = node_influence + logit_weights
+    # error and token nodes have no incoming edges, so there is nothing to explain about them
+    has_incoming_edges = normalized_matrix.any(dim=-1)
+    output_influence = (node_influence + logit_weights) * has_incoming_edges
     completeness_score = (non_error_fractions * output_influence).sum() / output_influence.sum()
 
     return replacement_score.item(), completeness_score.item()
