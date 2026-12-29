@@ -138,6 +138,14 @@ def main():
 
     # Server arguments
     attr_parser.add_argument(
+        "--split_signs",
+        action="store_true",
+        help=(
+            "Write each negatively activating feature as its negated feature (index + d_mlp), so "
+            "the frontend shows its negative-side examples. For MLP-neuron graphs."
+        ),
+    )
+    attr_parser.add_argument(
         "--server",
         action="store_true",
         help="Start a local server to visualize graphs after processing.",
@@ -168,11 +176,63 @@ def main():
     )
     server_parser.add_argument("--port", type=int, default=8041, help="Port for the local server.")
 
+    # Feature-examples subcommand
+    feat_parser = subparsers.add_parser(
+        "features",
+        help="Build feature examples (max-activating contexts, logits) for the frontend",
+    )
+    feat_parser.add_argument(
+        "-t", "--transcoder_set", required=True, help="Transcoders (HF repo, local path or alias)."
+    )
+    feat_parser.add_argument(
+        "-m", "--model", type=str, help="Model; else from the transcoder config."
+    )
+    feat_parser.add_argument(
+        "-o", "--output_dir", required=True, help="Where to write the features."
+    )
+    feat_parser.add_argument(
+        "--texts", type=str, help="Text source: a .txt file (one document per line) or .jsonl."
+    )
+    feat_parser.add_argument(
+        "--dataset", type=str, help="Text source: a Hugging Face dataset (needs `datasets`)."
+    )
+    feat_parser.add_argument("--dataset_config", type=str, default=None)
+    feat_parser.add_argument("--dataset_split", type=str, default="train")
+    feat_parser.add_argument("--text_column", type=str, default="text")
+    feat_parser.add_argument("--n_tokens", type=int, default=10_000_000)
+    feat_parser.add_argument("--seq_len", type=int, default=128)
+    feat_parser.add_argument("--batch_size", type=int, default=32)
+    feat_parser.add_argument(
+        "--top_k", type=int, default=20, help="Contexts per feature (and sign)."
+    )
+    feat_parser.add_argument(
+        "--context", type=int, nargs=2, default=(16, 8), help="Tokens before and after the peak."
+    )
+    feat_parser.add_argument(
+        "--scope_graph_files",
+        type=str,
+        nargs="*",
+        default=None,
+        help="Only cache the features in these frontend graph files.",
+    )
+    feat_parser.add_argument(
+        "--dtype",
+        type=str,
+        choices=["float32", "bfloat16", "float16", "fp32", "bf16", "fp16"],
+        default="bfloat16",
+    )
+    feat_parser.add_argument("--device", type=str, default=None)
+    feat_parser.add_argument(
+        "--backend", type=str, choices=["transformerlens", "nnsight"], default="transformerlens"
+    )
+
     args = parser.parse_args()
 
     if args.command == "attribute":
         run_attribution(args, attr_parser)
-    if args.command == "start-server" or args.server:
+    if args.command == "features":
+        run_features(args, feat_parser)
+    if args.command == "start-server" or getattr(args, "server", False):
         run_server(args)
 
 
@@ -289,8 +349,74 @@ def run_attribution(args, parser):
             node_threshold=args.node_threshold,
             edge_threshold=args.edge_threshold,
             device=device,
+            split_signs=args.split_signs,
         )
         logging.info(f"Graph JSON files written to {args.graph_file_dir}")
+
+
+def _texts(args, parser):
+    if bool(args.texts) == bool(args.dataset):
+        parser.error("give exactly one of --texts and --dataset")
+    if args.texts:
+        import json
+
+        with open(args.texts) as f:
+            for line in f:
+                if line.strip():
+                    yield (
+                        json.loads(line)[args.text_column]
+                        if args.texts.endswith(".jsonl")
+                        else line
+                    )
+        return
+    try:
+        from datasets import load_dataset
+    except ImportError as e:
+        raise SystemExit("--dataset needs the `datasets` package (pip install datasets)") from e
+    dataset = load_dataset(
+        args.dataset, args.dataset_config, split=args.dataset_split, streaming=True
+    )
+    for row in dataset:
+        yield row[args.text_column]  # type: ignore
+
+
+def run_features(args, parser):
+    import torch
+
+    from circuit_tracer import ReplacementModel
+    from circuit_tracer.utils.feature_cache import build_feature_cache, graph_scope, token_batches
+    from circuit_tracer.utils.hf_utils import load_transcoder_from_hub
+
+    short = {"fp32": "float32", "bf16": "bfloat16", "fp16": "float16"}
+    dtype_name = str(short.get(args.dtype, args.dtype))
+    dtype = getattr(torch, dtype_name)
+    device = torch.device(args.device) if args.device else None
+    transcoder, config = load_transcoder_from_hub(args.transcoder_set, device=device, dtype=dtype)
+    args.model = args.model or config.get("model_name", None)
+    if not args.model:
+        parser.error("--model must be specified when not provided in transcoder config")
+    model = ReplacementModel.from_pretrained_and_transcoders(
+        args.model, transcoder, device=device, dtype=dtype, backend=args.backend
+    )
+    features = None
+    if args.scope_graph_files:
+        if not getattr(model.transcoders, "uses_model_mlps", False):
+            parser.error("--scope_graph_files is only implemented for MLP neurons")
+        d_mlp = model.cfg.d_mlp
+        assert d_mlp is not None
+        features = graph_scope(args.scope_graph_files, d_mlp)
+    batches = token_batches(
+        model.tokenizer, _texts(args, parser), args.seq_len, args.batch_size, args.n_tokens
+    )
+    build_feature_cache(
+        model,  # type: ignore
+        batches,
+        args.output_dir,
+        features=features,
+        top_k=args.top_k,
+        context=tuple(args.context),
+    )
+    logging.info(f"Feature examples written to {args.output_dir}")
 
 
 def run_server(args):

@@ -120,3 +120,20 @@ class TestHfUtilsDownload(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_local_mlp_neuron_config(tmp_path):
+    """A local folder with a config.yaml of model_kind "mlp" loads as an MLPNeuronConfig whose
+    default scan name is the folder (so graphs read features from a local features_dir)."""
+    from circuit_tracer.transcoder import MLPNeuronConfig
+    from circuit_tracer.utils.hf_utils import load_transcoder_from_hub
+
+    (tmp_path / "config.yaml").write_text(
+        "model_kind: mlp\nmodel_name: some/model\nactivation_topk: 32\nencoders: up\n"
+    )
+    config, raw = load_transcoder_from_hub(str(tmp_path))
+    assert isinstance(config, MLPNeuronConfig)
+    assert config.activation_topk == 32 and config.activation_threshold is None
+    assert config.encoders == "up" and config.half_rule is None
+    assert config.scan_name == str(tmp_path)
+    assert raw["model_name"] == "some/model"

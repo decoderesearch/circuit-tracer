@@ -3,7 +3,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from contextlib import contextmanager
 from functools import partial
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 import torch
 import torch.nn.functional as F
@@ -14,6 +14,11 @@ from transformer_lens.hook_points import HookPoint
 from circuit_tracer.attribution.context_transformerlens import AttributionContext
 from circuit_tracer.transcoder import TranscoderSet
 from circuit_tracer.transcoder.cross_layer_transcoder import CrossLayerTranscoder
+from circuit_tracer.transcoder.mlp_neuron_transcoder import (
+    MLPNeuronConfig,
+    MLPWeights,
+    build_mlp_transcoder_set,
+)
 from circuit_tracer.utils import get_default_device
 from circuit_tracer.utils.hf_utils import load_transcoder_from_hub
 
@@ -76,7 +81,7 @@ class TransformerLensReplacementModel(HookedTransformer):
     def from_config(
         cls,
         config: HookedTransformerConfig,
-        transcoders: TranscoderSet | CrossLayerTranscoder,  # Accept both
+        transcoders: TranscoderSet | CrossLayerTranscoder | MLPNeuronConfig,
         **kwargs,
     ) -> "TransformerLensReplacementModel":
         """Create a TransformerLensReplacementModel from a given HookedTransformerConfig and TranscoderSet
@@ -96,7 +101,7 @@ class TransformerLensReplacementModel(HookedTransformer):
     def from_pretrained_and_transcoders(
         cls,
         model_name: str,
-        transcoders: TranscoderSet | CrossLayerTranscoder,  # Accept both
+        transcoders: TranscoderSet | CrossLayerTranscoder | MLPNeuronConfig,
         **kwargs,
     ) -> "TransformerLensReplacementModel":
         """Create a TransformerLensReplacementModel from the name of HookedTransformer and TranscoderSet
@@ -162,9 +167,37 @@ class TransformerLensReplacementModel(HookedTransformer):
             **kwargs,
         )
 
-    def _configure_replacement_model(self, transcoder_set: TranscoderSet | CrossLayerTranscoder):
+    def _mlp_weights(self) -> list[MLPWeights]:
+        # TransformerLens stores W_in, W_gate as (d_model, d_mlp) and W_out as (d_mlp, d_model)
+        weights = []
+        for block in self.blocks:
+            mlp: Any = block.mlp
+            # TransformerLens's GatedMLP adds b_in after the gate product,
+            # act(x W_gate) * (x W_in) + b_in, not inside it as act(gate) * (W_up x + b_up)
+            if hasattr(mlp, "W_gate") and mlp.b_in.any():
+                raise NotImplementedError(
+                    "MLP neurons need b_in == 0 for TransformerLens gated MLPs"
+                )
+            weights.append(
+                MLPWeights(
+                    W_up=mlp.W_in.T,
+                    b_up=mlp.b_in,
+                    W_down=mlp.W_out,
+                    b_down=mlp.b_out,
+                    W_gate=mlp.W_gate.T if hasattr(mlp, "W_gate") else None,
+                    act_fn=mlp.act_fn,
+                )
+            )
+        return weights
+
+    def _configure_replacement_model(
+        self, transcoder_set: TranscoderSet | CrossLayerTranscoder | MLPNeuronConfig
+    ):
         self.backend = "transformerlens"
-        transcoder_set.to(self.cfg.device, self.cfg.dtype)
+        if isinstance(transcoder_set, MLPNeuronConfig):
+            transcoder_set = build_mlp_transcoder_set(self._mlp_weights(), transcoder_set)
+        else:
+            transcoder_set.to(self.cfg.device, self.cfg.dtype)
 
         # special case to zero out <bos><start_of_turn>user\n for gemmascope 2 (-it) transcoders
         gemma_3_it = "gemma-3" in self.cfg.model_name and self.cfg.model_name.endswith("-it")

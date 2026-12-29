@@ -45,6 +45,26 @@ class HfUri(NamedTuple):
         return cls(repo_id, file_path, revision)
 
 
+def mlp_neuron_config(config: dict, default_scan_name: str | None = None):
+    """MLPNeuronConfig from a config.yaml of model_kind "mlp".
+
+    Keys: activation_topk and/or activation_threshold (no default: the config chooses the
+    graph-node candidates; prefer activation_topk, see MLPNeuronConfig; 0 or a missing key
+    disables either), and optionally encoders, half_rule, scan_name.
+    """
+    from circuit_tracer.transcoder.mlp_neuron_transcoder import MLPNeuronConfig
+
+    if "activation_topk" not in config and "activation_threshold" not in config:
+        raise ValueError("MLP-neuron configs need activation_topk or activation_threshold")
+    return MLPNeuronConfig(
+        activation_topk=config.get("activation_topk") or None,
+        activation_threshold=config.get("activation_threshold") or None,
+        scan_name=config.get("scan_name", config.get("scan", default_scan_name)),
+        encoders=config.get("encoders"),
+        half_rule=config.get("half_rule"),
+    )
+
+
 def load_transcoder_from_hub(
     hf_ref: str,
     device: torch.device | None = None,
@@ -199,6 +219,8 @@ def load_transcoders(
             dtype=dtype,
             device=device,
         )
+    elif model_kind == "mlp":
+        return mlp_neuron_config(config)
     else:
         raise ValueError(f"Unknown model kind: {model_kind}")
 

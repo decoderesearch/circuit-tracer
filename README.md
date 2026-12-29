@@ -56,6 +56,41 @@ Locally saved transcoders can be loaded by using `ReplacementModel.from_pretrain
 
 `serve(data_dir=graph_path, port=port, features_dir='/path/to/local_transcoders/')`
 
+### MLP Neurons
+Instead of a trained transcoder, a model's own MLP neurons can be the graph's features: pass an `MLPNeuronConfig` where a transcoder set goes.
+
+```python
+from circuit_tracer import ReplacementModel
+from circuit_tracer.transcoder import MLPNeuronConfig
+
+model = ReplacementModel.from_pretrained_and_transcoders(
+    "meta-llama/Llama-3.2-1B",
+    MLPNeuronConfig(activation_topk=64, activation_threshold=None, scan_name="/path/to/features"),
+)
+```
+
+The reconstruction is exact (without thresholding, error nodes are zero). Things to know:
+- `activation_topk` / `activation_threshold` choose which active neurons become graph-node candidates; both must be given (`None` disables either). Prefer `activation_topk`: activation scales differ between models and layers.
+- `encoders` sets what the edges into a neuron explain. The default (`None`) is `"relp"` for gated MLPs: the [RelP](https://arxiv.org/abs/2508.21258) rows (activation derivative frozen at the gate value, halved) sum to the activation itself, so incoming edges have the neuron's sign. `"up"` (the default for ungated MLPs, and the only option there) uses the up-projection rows; for gated MLPs its incoming edges explain the up projection, whose sign is opposite to the activation's wherever the gate value is negative. `"jacobian"` uses exact local Jacobian rows.
+- Neurons activate with both signs. `create_graph_files(..., split_signs=True)` (CLI: `--split_signs`) writes a negative node as the negated neuron, index `neuron + d_mlp`, with its activation and incoming edges negated, so the frontend shows the examples of its negative side (see Feature Examples).
+- Neuron graphs keep many more nodes than transcoder graphs. With the default pruning (`node_threshold=0.8`, `edge_threshold=0.98`), 7B-model graphs reached 190-418 MB, too large for the browser; `0.5` / `0.95` gave a few hundred neurons (1.7-4.3 MB).
+- `create_graph_files` needs a scan name: set `scan_name` in the config (a path starting with `/` for local features).
+- A `config.yaml` with `model_kind: mlp` (keys: `activation_topk` / `activation_threshold`, optionally `encoders`, `half_rule`, `scan_name`, `model_name`) can stand in for a transcoder set, as a Hugging Face repo or a local folder; a local folder's absolute path is then the default scan name.
+
+### Feature Examples
+The frontend shows each feature's max-activating contexts and the tokens its decoder promotes. Where it reads them is decided by the graph's scan name: a Hugging Face repo id (`repo` or `repo//subfolder@revision`) loads them from that repo's `features/` folder; a path starting with `/` loads them from the local server's `features_dir`.
+
+`circuit_tracer.utils.feature_cache.build_feature_cache` writes them for any `ReplacementModel` (transcoders, cross-layer transcoders or MLP neurons) in that format: `index.json.gz` plus one `layer_<L>.bin` per layer. It makes one pass over a token stream and keeps, per feature, the top-k contexts with the activations around each peak, the activation frequency, and the top/bottom logits of the decoder. Features with both signs (MLP neurons) get a second record at `index + d_mlp` for the negative side, matching `split_signs`. `features` limits it to chosen features (`graph_scope` reads them from graph files).
+
+```python
+from circuit_tracer.utils.feature_cache import build_feature_cache, token_batches
+
+batches = token_batches(model.tokenizer, texts, seq_len=128, batch_size=32, n_tokens=20_000_000)
+build_feature_cache(model, batches, "/path/to/features")
+```
+
+From the CLI: `circuit-tracer features --transcoder_set /path/to/neurons --output_dir /path/to/neurons --texts docs.jsonl` (or `--dataset HuggingFaceFW/fineweb`, which needs `datasets`). Writing into the folder that holds the `config.yaml` makes it the scan name and the `features_dir` at once. As a measure of cost: all 131,072 neurons of Llama-3.2-1B (both signs), over 200k tokens, took 8 minutes on one H200 and 2.2 GB; at that token count, writing the records takes most of the time, not the forward pass (about 32k tokens/s).
+
 ### Choosing a Backend
 By default, `circuit-tracer` creates a `ReplacementModel` that inherits from the `TransformerLens` `HookedTransformer` class. However, `TransformerLens` does not support all HuggingFace models; it only supports those implemented in `TransformerLens`. 
 
@@ -130,6 +165,7 @@ You must set `--slug` and `--graph_file_dir`, or `--graph_output_path`, or both!
 **Graph Pruning Parameters:**
 - `--node_threshold` (default: 0.8): Keeps minimum nodes with cumulative influence ≥ threshold
 - `--edge_threshold` (default: 0.98): Keeps minimum edges with cumulative influence ≥ threshold
+- `--split_signs`: Write negatively activating features as their negated feature (for MLP neurons; see MLP Neurons)
 
 **Server Parameters:**
 - `--port` (default: 8041): Port for the local server

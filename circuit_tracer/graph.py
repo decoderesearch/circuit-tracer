@@ -220,6 +220,8 @@ def compute_edge_influence(pruned_matrix: torch.Tensor, logit_weights: torch.Ten
 
 def find_threshold(scores: torch.Tensor, threshold: float):
     # Find score threshold that keeps the desired fraction of total influence
+    if scores.numel() > _MAX_SORT_NUMEL:
+        return _find_threshold_bisect(scores, threshold)
     sorted_scores = torch.sort(scores, descending=True).values
     cumulative_score = torch.cumsum(sorted_scores, dim=0) / torch.sum(sorted_scores)
     threshold_index: int = int(torch.searchsorted(cumulative_score, threshold).item())
@@ -228,6 +230,41 @@ def find_threshold(scores: torch.Tensor, threshold: float):
     n_nonzero = int((sorted_scores > 0).sum().item())
     threshold_index = min(threshold_index, max(n_nonzero - 1, 0))
     return sorted_scores[threshold_index]
+
+
+# torch.sort fails beyond this many elements; neuron graphs can exceed it
+_MAX_SORT_NUMEL = 2**31 - 1
+
+
+def _find_threshold_bisect(
+    scores: torch.Tensor, threshold: float, n_steps: int = 64, chunk_size: int = 2**28
+) -> torch.Tensor:
+    """find_threshold without sorting, for tensors torch.sort cannot handle.
+
+    Bisects on the cut-off value. Chunked sums bound the extra memory, and the loop
+    has no host sync.
+    """
+    chunks = scores.flatten().split(chunk_size)
+
+    def kept(cut: torch.Tensor) -> torch.Tensor:
+        return torch.stack([torch.where(c >= cut, c, 0).sum() for c in chunks]).sum()
+
+    target = threshold * torch.stack([c.sum() for c in chunks]).sum()
+    max_score = torch.stack([c.max() for c in chunks]).max()
+    lo, hi = scores.new_zeros(()), max_score
+    for _ in range(n_steps):
+        mid = (lo + hi) / 2
+        keep_more = kept(mid) >= target
+        lo = torch.where(keep_more, mid, lo)
+        hi = torch.where(keep_more, hi, mid)
+
+    def smallest_at_least(value) -> torch.Tensor:
+        return torch.stack([torch.where(c >= value, c, torch.inf).min() for c in chunks]).min()
+
+    # As in the sort path, the cut-off is one of the scores and not zero
+    # (unless all scores are zero).
+    min_positive = smallest_at_least(torch.finfo(scores.dtype).tiny)
+    return torch.minimum(smallest_at_least(torch.maximum(lo, min_positive)), max_score)
 
 
 class PruneResult(NamedTuple):

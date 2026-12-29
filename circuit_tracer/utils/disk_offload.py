@@ -30,8 +30,14 @@ def cleanup_all_offload_files():
 
 def disk_offload_module(module):
     org_device = next(module.parameters()).device
+    state_dict = module.state_dict()
+    # Non-persistent buffers are not in the state dict (e.g. Gemma's embed_scale in transformers
+    # v5), so keep them on the CPU instead of losing them to the meta device
+    extra_buffers = {
+        name: buffer.to("cpu") for name, buffer in module.named_buffers() if name not in state_dict
+    }
     with tempfile.NamedTemporaryFile(prefix=_TEMP_PREFIX, delete=False) as f:
-        save_file(module.state_dict(), f.name)
+        save_file(state_dict, f.name)
         _offload_files.add(f.name)
 
     module.to(device="meta")
@@ -39,6 +45,11 @@ def disk_offload_module(module):
     def reload_handle(device=None):
         target_device = str(device or org_device)
         module.load_state_dict(load_file(f.name, device=target_device), assign=True)
+        for name, buffer in extra_buffers.items():
+            submodule_name, _, buffer_name = name.rpartition(".")
+            module.get_submodule(submodule_name).register_buffer(
+                buffer_name, buffer.to(target_device), persistent=False
+            )
         os.remove(f.name)
         _offload_files.remove(f.name)
 
