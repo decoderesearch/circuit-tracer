@@ -7,6 +7,7 @@ import torch
 from safetensors.torch import save_file
 
 from circuit_tracer.transcoder.cross_layer_transcoder import (
+    CrossLayerTranscoder,
     load_clt,
 )
 
@@ -308,3 +309,24 @@ def test_forward_pass_consistency(create_test_clt_files):
     # Outputs should be identical
     assert torch.allclose(eager_output, lazy_output, rtol=1e-5)
     assert eager_output.shape == (eager_clt.n_layers, n_pos, eager_clt.d_model)
+
+
+def test_forward_with_skip_connection_adds_skip_once():
+    """forward() on a skip-connection CLT must equal decode(encode(x), x)."""
+    torch.manual_seed(0)
+    clt = CrossLayerTranscoder(
+        2,
+        8,
+        4,
+        skip_connection=True,
+        lazy_decoder=False,
+        lazy_encoder=False,
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+    )
+    for p in clt.parameters():
+        torch.nn.init.normal_(p)
+    x = torch.randn(2, 3, 4)
+
+    expected = clt.decode(clt.encode(x).to_sparse(), x)
+    assert torch.allclose(clt(x), expected, atol=1e-5)

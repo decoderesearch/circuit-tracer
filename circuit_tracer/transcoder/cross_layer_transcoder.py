@@ -339,13 +339,7 @@ class CrossLayerTranscoder(torch.nn.Module):
 
     def forward(self, x):
         features = self.encode(x).to_sparse()
-        decoded = self.decode(features)
-
-        if self.W_skip is not None:
-            skip = x @ self.W_skip
-            decoded = decoded + skip
-
-        return decoded
+        return self.decode(features, x)
 
     def compute_attribution_components(self, inputs, zero_positions: slice = slice(0, 1)):
         """Extract active features and their encoder/decoder vectors for attribution.
@@ -527,7 +521,7 @@ def load_gemma_scope_2_clt(
     #     state_dict_raw = {k: f.get_tensor(k) for k in f.keys()}
 
     params_list = []
-    for layer_idx in range(max(paths.keys())):
+    for layer_idx in range(max(paths) + 1):
         params = load_file(paths[layer_idx], device=device.type)
         params_list.append(params)
 

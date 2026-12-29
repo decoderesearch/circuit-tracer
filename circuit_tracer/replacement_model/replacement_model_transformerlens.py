@@ -254,23 +254,26 @@ class TransformerLensReplacementModel(HookedTransformer):
         Share attention buffers across layers to save memory.
 
         TransformerLens makes separate copies of the same masks and RoPE
-        embeddings for each layer - This just keeps one copy
-        of each and shares it across all layers.
+        embeddings for each layer - This just keeps one copy of each per
+        attention type and shares it across all layers of that type. RoPE
+        embeddings can differ between local and global layers (e.g. Gemma 3).
         """
 
-        attn_masks = {}
+        buffers = {}
 
         for block in self.blocks:
-            attn_masks[block.attn.attn_type] = block.attn.mask  # type: ignore
+            attn_type = block.attn.attn_type  # type: ignore
+            buffers[attn_type, "mask"] = block.attn.mask  # type: ignore
             if hasattr(block.attn, "rotary_sin"):
-                attn_masks["rotary_sin"] = block.attn.rotary_sin  # type: ignore
-                attn_masks["rotary_cos"] = block.attn.rotary_cos  # type: ignore
+                buffers[attn_type, "rotary_sin"] = block.attn.rotary_sin  # type: ignore
+                buffers[attn_type, "rotary_cos"] = block.attn.rotary_cos  # type: ignore
 
         for block in self.blocks:
-            block.attn.mask = attn_masks[block.attn.attn_type]  # type: ignore
+            attn_type = block.attn.attn_type  # type: ignore
+            block.attn.mask = buffers[attn_type, "mask"]  # type: ignore
             if hasattr(block.attn, "rotary_sin"):
-                block.attn.rotary_sin = attn_masks["rotary_sin"]  # type: ignore
-                block.attn.rotary_cos = attn_masks["rotary_cos"]  # type: ignore
+                block.attn.rotary_sin = buffers[attn_type, "rotary_sin"]  # type: ignore
+                block.attn.rotary_cos = buffers[attn_type, "rotary_cos"]  # type: ignore
 
     def _get_activation_caching_hooks(
         self,
@@ -605,6 +608,7 @@ class TransformerLensReplacementModel(HookedTransformer):
 
         interventions_by_layer = defaultdict(list)
         for layer, pos, feature_idx, value in interventions:
+            layer = layer.item() if isinstance(layer, torch.Tensor) else layer
             interventions_by_layer[layer].append((pos, feature_idx, value))
 
         if using_past_kv_cache:
@@ -907,6 +911,11 @@ class TransformerLensReplacementModel(HookedTransformer):
 
         self.add_hook("unembed.hook_post", clear_and_add_hooks)
 
+        # generate() only takes tokens with a batch dimension, and returns tokens for them
+        # unless asked for text
+        if isinstance(inputs, torch.Tensor) and inputs.ndim == 1:
+            inputs = inputs.unsqueeze(0)
+        kwargs.setdefault("return_type", "str")
         generation: str = self.generate(inputs, **kwargs)  # type:ignore
         self.reset_hooks()
 
