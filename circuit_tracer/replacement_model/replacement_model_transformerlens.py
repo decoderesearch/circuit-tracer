@@ -378,6 +378,7 @@ class TransformerLensReplacementModel(HookedTransformer):
             tokens = self.tokenizer(
                 prompt, return_tensors="pt", add_special_tokens=False
             ).input_ids.squeeze(0)  # type: ignore
+            tokens = tokens.long()  # an empty string gives an empty float tensor
         elif isinstance(prompt, torch.Tensor):
             tokens = prompt.squeeze()
         elif isinstance(prompt, list):
@@ -404,7 +405,7 @@ class TransformerLensReplacementModel(HookedTransformer):
             return tokens
 
         # Check if a special token is already present at the beginning
-        if tokens[0] in self.tokenizer.all_special_ids:  # type: ignore
+        if len(tokens) > 0 and tokens[0] in self.tokenizer.all_special_ids:  # type: ignore
             return tokens
 
         # Prepend a special token to avoid artifacts at position 0
@@ -432,7 +433,7 @@ class TransformerLensReplacementModel(HookedTransformer):
         cfg.default_prepend_bos is set, even if the string starts with one already, and adds
         nothing otherwise (e.g. for Qwen3). Positions would then not match those of the graph.
         """
-        return self.ensure_tokenized(inputs) if isinstance(inputs, str) else inputs
+        return inputs if isinstance(inputs, torch.Tensor) else self.ensure_tokenized(inputs)
 
     @torch.no_grad()
     def setup_attribution(self, inputs: str | torch.Tensor):

@@ -654,8 +654,8 @@ def load_tiny_gpt2_model(default_prepend_bos: bool = True):
 
 
 # TransformerLens itself prepends a BOS token to a string if default_prepend_bos is set, whether or
-# not the string already starts with one. Attribution always has exactly one special token, so the
-# two differ in two of these cases.
+# not the string already starts with one. Attribution only adds a special token if there is none yet,
+# so the two differ in two of these cases.
 @pytest.mark.parametrize("default_prepend_bos", [True, False])
 @pytest.mark.parametrize("prefix", ["", "<|endoftext|>"])
 def test_string_prompt_has_the_positions_of_its_graph_tl(default_prepend_bos, prefix):
@@ -670,6 +670,9 @@ def test_string_prompt_has_the_positions_of_its_graph_tl(default_prepend_bos, pr
     layers, positions, features = graph.active_features.T
     assert torch.allclose(activations[layers, positions, features], graph.activation_values)
 
+    frozen_activations, _ = model.setup_intervention_with_freeze(s)
+    assert torch.allclose(frozen_activations, activations)
+
     layer, pos, feature = graph.active_features[0].tolist()
     interventions = [(layer, pos, feature, 5.0)]
     for freeze_attention in (True, False):
@@ -681,6 +684,21 @@ def test_string_prompt_has_the_positions_of_its_graph_tl(default_prepend_bos, pr
         )
         assert torch.allclose(logits_str, logits_tok)
         assert torch.allclose(activations_str, activations_tok)  # type: ignore
+
+
+def test_generation_from_empty_string_tl():
+    model = load_tiny_gpt2_model()
+    interventions = [(0, slice(0, None), 3, 5.0)]
+    kwargs: dict[str, Any] = dict(do_sample=False, max_new_tokens=3, verbose=False)
+
+    _, activations = model.get_activations("")
+    assert activations.shape[1] == 1  # just the BOS token
+
+    _, logits, _ = model.feature_intervention_generate("", interventions, **kwargs)
+    _, logits_bos, _ = model.feature_intervention_generate(
+        torch.tensor([50256]), interventions, **kwargs
+    )
+    assert torch.allclose(logits, logits_bos)
 
 
 def test_intervention_without_freeze_2d_tensor_input_tl():
