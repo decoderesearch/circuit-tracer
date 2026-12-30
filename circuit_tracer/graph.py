@@ -226,10 +226,12 @@ def find_threshold(scores: torch.Tensor, threshold: float):
         # nothing carries influence, so there is nothing to keep (a zero cut-off would keep
         # every (non-)edge)
         return sorted_scores.new_tensor(float("inf"))
+    if threshold == 1.0:
+        # The cumulative fraction can round to 1 before the last positive score.
+        return sorted_scores[n_nonzero - 1]
     cumulative_score = torch.cumsum(sorted_scores, dim=0) / torch.sum(sorted_scores)
     threshold_index: int = int(torch.searchsorted(cumulative_score, threshold).item())
-    # make sure we don't go past the last non-zero score (only really happens at threshold=1.0,
-    # when cumsum and sum round differently); a zero cut-off would keep every (non-)edge
+    # Never select a zero cut-off if cumsum and sum round differently.
     threshold_index = min(threshold_index, n_nonzero - 1)
     return sorted_scores[threshold_index]
 
