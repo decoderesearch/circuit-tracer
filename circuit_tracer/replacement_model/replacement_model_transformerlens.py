@@ -11,7 +11,13 @@ from torch import nn
 from transformer_lens import HookedTransformer, HookedTransformerConfig
 from transformer_lens.hook_points import HookPoint
 
+try:
+    from transformer_lens.utilities import get_attention_mask as tl_get_attention_mask
+except ImportError:
+    from transformer_lens.utils import get_attention_mask as tl_get_attention_mask
+
 from circuit_tracer.attribution.context_transformerlens import AttributionContext
+from circuit_tracer.replacement_model.replacement_model import _zero_special_and_pad_positions
 from circuit_tracer.transcoder import TranscoderSet
 from circuit_tracer.transcoder.cross_layer_transcoder import CrossLayerTranscoder
 from circuit_tracer.utils import get_default_device
@@ -280,6 +286,7 @@ class TransformerLensReplacementModel(HookedTransformer):
         sparse: bool = False,
         apply_activation_function: bool = True,
         append: bool = False,
+        attention_mask: torch.Tensor | None = None,
     ) -> tuple[list[torch.Tensor], list[tuple[str, Callable]]]:
         activation_matrix = (
             [[] for _ in range(self.cfg.n_layers)] if append else [None] * self.cfg.n_layers
@@ -295,7 +302,11 @@ class TransformerLensReplacementModel(HookedTransformer):
             )
 
             if not append:
-                transcoder_acts[self.zero_positions] = 0
+                transcoder_acts = _zero_special_and_pad_positions(
+                    transcoder_acts,
+                    self.zero_positions,
+                    attention_mask=attention_mask,
+                )
 
             if sparse:
                 transcoder_acts = transcoder_acts.to_sparse()
@@ -316,28 +327,59 @@ class TransformerLensReplacementModel(HookedTransformer):
 
     def get_activations(
         self,
-        inputs: str | torch.Tensor,
+        inputs: str | Sequence[str] | torch.Tensor,
         sparse: bool = False,
         apply_activation_function: bool = True,
+        attention_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Get the transcoder activations for a given prompt
+        """Get the transcoder activations for a given prompt or batch of prompts
 
         Args:
-            inputs (str | torch.Tensor): The inputs you want to get activations over
+            inputs (str | Sequence[str] | torch.Tensor): The inputs you want to get activations over
             sparse (bool, optional): Whether to return a sparse tensor of activations.
                 Useful if d_transcoder is large. Defaults to False.
+            apply_activation_function (bool, optional): Whether to apply the transcoder
+                activation function. Defaults to True.
+            attention_mask (torch.Tensor | None, optional): Optional padding mask with ``1`` for
+                real tokens and ``0`` for padding. When omitted for batched inputs and the
+                tokenizer defines ``pad_token_id``, it is inferred via
+                ``transformer_lens.utilities.get_attention_mask``. Defaults to None.
 
         Returns:
             tuple[torch.Tensor, torch.Tensor]: the model logits on the inputs and the
                 associated activation cache
         """
+        tokenizer = self.tokenizer
+        if isinstance(inputs, Sequence) and not isinstance(inputs, (str, bytes)):
+            assert tokenizer is not None, "Must provide a tokenizer if passing strings to the model"
+            model_inputs: str | torch.Tensor = self.to_tokens(list(inputs))
+        else:
+            model_inputs = inputs
+
+        if (
+            attention_mask is None
+            and isinstance(model_inputs, torch.Tensor)
+            and model_inputs.ndim == 2
+            and model_inputs.shape[0] > 1
+            and tokenizer is not None
+            and tokenizer.pad_token_id is not None
+        ):
+            attention_mask = tl_get_attention_mask(
+                tokenizer,
+                model_inputs,
+                self.cfg.default_prepend_bos,
+            )
 
         activation_cache, activation_hooks = self._get_activation_caching_hooks(
             sparse=sparse,
             apply_activation_function=apply_activation_function,
+            attention_mask=attention_mask,
         )
         with torch.inference_mode(), self.hooks(activation_hooks):  # type: ignore
-            logits = self(inputs)
+            if attention_mask is not None:
+                logits = self(model_inputs, attention_mask=attention_mask)
+            else:
+                logits = self(model_inputs)
         activation_cache = torch.stack(activation_cache)
         if sparse:
             activation_cache = activation_cache.coalesce()
