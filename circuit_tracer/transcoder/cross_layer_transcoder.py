@@ -520,9 +520,16 @@ def load_gemma_scope_2_clt(
     # with safe_open(path, framework="pt", device=device.type) as f:
     #     state_dict_raw = {k: f.get_tensor(k) for k in f.keys()}
 
-    params_list = []
+    params_list, W_dec = [], []
     for layer_idx in range(max(paths) + 1):
         params = load_file(paths[layer_idx], device=device.type)
+        # w_dec: (d_sae, num_layers, d_in) -> W_dec[i]: (d_transcoder, n_layers - i, d_model), as
+        # layer i's features only write to layers i and up. This has to be a contiguous copy: a view
+        # can't be saved, and it would keep the weights for the other layers in memory.
+        w_dec = params.pop("w_dec")[:, layer_idx:, :]
+        W_dec.append(
+            w_dec.to(device=device, dtype=dtype, copy=True, memory_format=torch.contiguous_format)
+        )
         params_list.append(params)
 
     state_dict_raw = {
@@ -542,10 +549,6 @@ def load_gemma_scope_2_clt(
     # Extract dimensions
     n_layers, d_transcoder, d_model = W_enc.shape
 
-    # Handle w_dec: (num_layers, d_sae, num_layers, d_in)
-    # Need to create W_dec as ParameterList where W_dec[i] has shape (d_transcoder, n_layers - i, d_model)
-    w_dec_raw = state_dict_raw["w_dec"]
-
     state_dict = {
         "W_enc": W_enc,
         "b_enc": b_enc,
@@ -553,13 +556,13 @@ def load_gemma_scope_2_clt(
         "activation_function.threshold": threshold,
     }
 
-    # Convert decoder weights
     for i in range(n_layers):
-        # w_dec[i, :, i:, :] gives us (d_sae, n_layers - i, d_in)
-        state_dict[f"W_dec.{i}"] = w_dec_raw[i, :, i:, :].to(device=device, dtype=dtype)
+        state_dict[f"W_dec.{i}"] = W_dec[i]
 
     if "affine_skip_connection" in state_dict_raw:
-        state_dict["W_skip"] = state_dict_raw["affine_skip_connection"]
+        state_dict["W_skip"] = state_dict_raw["affine_skip_connection"].to(
+            device=device, dtype=dtype
+        )
 
     # Create instance
     instance = CrossLayerTranscoder(
