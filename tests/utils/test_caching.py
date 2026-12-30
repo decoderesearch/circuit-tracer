@@ -286,3 +286,45 @@ def test_save_transcoders_to_cache_keeps_topk(tmp_path, monkeypatch):
     for transcoder in transcoders:
         assert isinstance(transcoder.activation_function, TopK)
         assert transcoder.activation_function.k == 2
+
+
+def test_save_gemma_scope_2_clt_to_cache(tmp_path, monkeypatch):
+    """A GemmaScope 2 CLT can be cached, and then loaded lazily."""
+    from safetensors.torch import save_file
+
+    import circuit_tracer.utils.caching as caching
+    from circuit_tracer.transcoder.cross_layer_transcoder import (
+        CrossLayerTranscoder,
+        load_gemma_scope_2_clt,
+    )
+
+    n_layers, d_sae, d_model = 3, 5, 4
+    paths = [str(tmp_path / f"layer_{i}.safetensors") for i in range(n_layers)]
+    for path in paths:
+        params = {
+            "w_enc": torch.randn(d_model, d_sae),
+            "b_enc": torch.randn(d_sae),
+            "b_dec": torch.randn(d_model),
+            "threshold": torch.rand(d_sae),
+            "w_dec": torch.randn(d_sae, n_layers, d_model),
+        }
+        save_file(params, path)
+    _write_config(tmp_path, model_kind="cross_layer_transcoder", transcoders=paths)
+    monkeypatch.setattr(caching, "hf_hub_download", lambda **kw: str(tmp_path / "config.yaml"))
+
+    hf_ref, cache_dir = "org/gemma-scope-2-test", str(tmp_path / "cache")
+    save_transcoders_to_cache(hf_ref, cache_dir=cache_dir, delete_hf_cache=False)
+    cached, _ = load_transcoder_from_hub(
+        hf_ref,
+        cache_dir=cache_dir,
+        device=torch.device("cpu"),
+        lazy_encoder=True,
+        lazy_decoder=True,
+    )
+
+    assert isinstance(cached, CrossLayerTranscoder)
+    original = load_gemma_scope_2_clt(
+        dict(enumerate(paths)), device=torch.device("cpu"), dtype=torch.float32
+    )
+    x = torch.randn(n_layers, 6, d_model)
+    torch.testing.assert_close(cached(x), original(x))
