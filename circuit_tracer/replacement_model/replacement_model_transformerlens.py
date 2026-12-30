@@ -332,6 +332,7 @@ class TransformerLensReplacementModel(HookedTransformer):
                 associated activation cache
         """
 
+        inputs = self._tokenize_string(inputs)
         activation_cache, activation_hooks = self._get_activation_caching_hooks(
             sparse=sparse,
             apply_activation_function=apply_activation_function,
@@ -377,6 +378,7 @@ class TransformerLensReplacementModel(HookedTransformer):
             tokens = self.tokenizer(
                 prompt, return_tensors="pt", add_special_tokens=False
             ).input_ids.squeeze(0)  # type: ignore
+            tokens = tokens.long()  # an empty string gives an empty float tensor
         elif isinstance(prompt, torch.Tensor):
             tokens = prompt.squeeze()
         elif isinstance(prompt, list):
@@ -403,7 +405,7 @@ class TransformerLensReplacementModel(HookedTransformer):
             return tokens
 
         # Check if a special token is already present at the beginning
-        if tokens[0] in self.tokenizer.all_special_ids:  # type: ignore
+        if len(tokens) > 0 and tokens[0] in self.tokenizer.all_special_ids:  # type: ignore
             return tokens
 
         # Prepend a special token to avoid artifacts at position 0
@@ -423,6 +425,15 @@ class TransformerLensReplacementModel(HookedTransformer):
             tokens = torch.cat([torch.tensor([dummy_bos_token_id], device=tokens.device), tokens])
 
         return tokens.to(self.cfg.device)
+
+    def _tokenize_string(self, inputs: str | torch.Tensor) -> torch.Tensor:
+        """Turn a string into the tokens that attribution runs on; tensors stay as they are.
+
+        TransformerLens tokenizes strings differently: it adds a BOS token whenever
+        cfg.default_prepend_bos is set, even if the string starts with one already, and adds
+        nothing otherwise (e.g. for Qwen3). Positions would then not match those of the graph.
+        """
+        return inputs if isinstance(inputs, torch.Tensor) else self.ensure_tokenized(inputs)
 
     @torch.no_grad()
     def setup_attribution(self, inputs: str | torch.Tensor):
@@ -492,6 +503,7 @@ class TransformerLensReplacementModel(HookedTransformer):
             list[tuple[str, Callable]]: The freeze hooks needed to run the desired intervention.
         """
 
+        inputs = self._tokenize_string(inputs)
         hookpoints_to_freeze = ["hook_pattern"]
         if constrained_layers:
             if set(range(self.cfg.n_layers)).issubset(set(constrained_layers)):
@@ -570,7 +582,7 @@ class TransformerLensReplacementModel(HookedTransformer):
 
     def _get_feature_intervention_hooks(
         self,
-        inputs: str | torch.Tensor,
+        inputs: torch.Tensor,
         interventions: Sequence[Intervention],
         constrained_layers: range | None = None,
         freeze_attention: bool = True,
@@ -622,13 +634,8 @@ class TransformerLensReplacementModel(HookedTransformer):
             n_pos = original_activations.size(1)
         else:
             original_activations, freeze_hooks = [], []
-            # n_pos must match the sequence that self(inputs) runs on: to_tokens may
-            # prepend a BOS that the bare tokenizer does not add, and a (1, n_pos)
-            # tensor is a valid single-sequence input
-            if isinstance(inputs, torch.Tensor):
-                n_pos = inputs.size(-1)
-            else:
-                n_pos = self.to_tokens(inputs).size(-1)
+            # a (1, n_pos) tensor is a valid single-sequence input
+            n_pos = inputs.size(-1)
 
         layer_deltas = torch.zeros(
             [self.cfg.n_layers, n_pos, self.cfg.d_model],
@@ -778,6 +785,7 @@ class TransformerLensReplacementModel(HookedTransformer):
                 Defaults to True.
         """
 
+        inputs = self._tokenize_string(inputs)
         hooks, _, activation_cache = self._get_feature_intervention_hooks(
             inputs,
             interventions,
@@ -866,6 +874,7 @@ class TransformerLensReplacementModel(HookedTransformer):
                 logits, activations) where logits has shape ``(seq_len, vocab_size)`` (2-D).
         """
 
+        inputs = self._tokenize_string(inputs)
         feature_intervention_hook_output = self._get_feature_intervention_hooks(
             inputs,
             interventions,
@@ -913,7 +922,7 @@ class TransformerLensReplacementModel(HookedTransformer):
 
         # generate() only takes tokens with a batch dimension, and returns tokens for them
         # unless asked for text
-        if isinstance(inputs, torch.Tensor) and inputs.ndim == 1:
+        if inputs.ndim == 1:
             inputs = inputs.unsqueeze(0)
         kwargs.setdefault("return_type", "str")
         try:
