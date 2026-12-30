@@ -10,7 +10,7 @@ from transformer_lens import HookedTransformerConfig
 from transformer_lens.pretrained.weight_conversions.qwen3 import convert_qwen3_weights
 from transformers import LlamaConfig, Qwen3Config
 
-from circuit_tracer import ReplacementModel
+from circuit_tracer import ReplacementModel, attribute
 from circuit_tracer.transcoder import SingleLayerTranscoder, TranscoderSet
 from circuit_tracer.transcoder.activation_functions import TopK
 from circuit_tracer.utils import get_default_device
@@ -140,7 +140,7 @@ def test_generated_text_has_no_special_tokens_nnsight():
     assert text.startswith(model.tokenizer.decode(s[1:]))  # type: ignore
 
 
-def load_small_qwen3_models():
+def load_small_qwen3_models(default_prepend_bos: bool = True):
     """The same random Qwen3 model and transcoders, in both backends"""
     transcoders = {
         layer: SingleLayerTranscoder(8, 32, TopK(4), layer, skip_connection=True)
@@ -192,6 +192,7 @@ def load_small_qwen3_models():
         gated_mlp=True,
         final_rms=True,
         use_qk_norm=True,
+        default_prepend_bos=default_prepend_bos,
         device=str(get_default_device()),
     )
     model_tl = ReplacementModel.from_config(cfg, transcoder_set())
@@ -217,6 +218,32 @@ def test_constrained_generation_same_across_backends_qwen3():
     )
     _, logits_nnsight, _ = model_nnsight.feature_intervention_generate(s, interventions, **kwargs)
     assert torch.allclose(logits_tl.cpu(), logits_nnsight.cpu(), atol=1e-3, rtol=1e-3)
+
+
+def test_string_prompt_same_across_backends_qwen3():
+    # TransformerLens sets default_prepend_bos=False for Qwen3, so it adds no special token itself
+    model_tl, model_nnsight = load_small_qwen3_models(default_prepend_bos=False)
+    s = "The capital of France is"
+    interventions = [(0, 2, 1, 5.0), (1, slice(3, None), 3, 5.0)]
+    kwargs: dict[str, Any] = dict(do_sample=False, max_new_tokens=3)
+
+    results_tl = [
+        *model_tl.get_activations(s),
+        *model_tl.feature_intervention(s, interventions),
+        *model_tl.feature_intervention_generate(
+            s, interventions, stop_at_eos=False, verbose=False, **kwargs
+        ),
+    ]
+    results_nnsight = [
+        *model_nnsight.get_activations(s),
+        *model_nnsight.feature_intervention(s, interventions),
+        *model_nnsight.feature_intervention_generate(s, interventions, **kwargs),
+    ]
+    for result_tl, result_nnsight in zip(results_tl, results_nnsight, strict=True):
+        if isinstance(result_tl, str):
+            assert result_tl == result_nnsight
+        else:
+            assert torch.allclose(result_tl.cpu(), result_nnsight.cpu(), atol=1e-3, rtol=1e-3)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
@@ -626,22 +653,34 @@ def load_tiny_gpt2_model(default_prepend_bos: bool = True):
     return model
 
 
-# Whether the bare GPT-2 tokenizer adds a BOS token depends on the transformers version (v5 does,
-# v4 does not), while to_tokens follows default_prepend_bos. Testing both values means that the two
-# lengths differ in one of the cases, whichever version is installed.
+# TransformerLens itself prepends a BOS token to a string if default_prepend_bos is set, whether or
+# not the string already starts with one. Attribution always has exactly one special token, so the
+# two differ in two of these cases.
 @pytest.mark.parametrize("default_prepend_bos", [True, False])
-def test_intervention_without_freeze_string_input_tl(default_prepend_bos):
+@pytest.mark.parametrize("prefix", ["", "<|endoftext|>"])
+def test_string_prompt_has_the_positions_of_its_graph_tl(default_prepend_bos, prefix):
     model = load_tiny_gpt2_model(default_prepend_bos)
-    s = "The capital of France is"
-    interventions = [(0, 2, 3, 5.0)]
+    s = prefix + "The capital of France is"
 
-    tokens = model.to_tokens(s)[0]
+    graph = attribute(s, model, max_n_logits=2)
+    assert graph.input_tokens.tolist() == [50256, 464, 3139, 286, 4881, 318]
 
-    logits_str, _ = model.feature_intervention(s, interventions, freeze_attention=False)
-    logits_tok, _ = model.feature_intervention(tokens, interventions, freeze_attention=False)
+    # a feature of the graph is found, and changed, at the position that the graph gives it
+    _, activations = model.get_activations(s)
+    layers, positions, features = graph.active_features.T
+    assert torch.allclose(activations[layers, positions, features], graph.activation_values)
 
-    assert logits_str.shape[1] == len(tokens)
-    assert torch.allclose(logits_str, logits_tok)
+    layer, pos, feature = graph.active_features[0].tolist()
+    interventions = [(layer, pos, feature, 5.0)]
+    for freeze_attention in (True, False):
+        logits_str, activations_str = model.feature_intervention(
+            s, interventions, freeze_attention=freeze_attention
+        )
+        logits_tok, activations_tok = model.feature_intervention(
+            graph.input_tokens, interventions, freeze_attention=freeze_attention
+        )
+        assert torch.allclose(logits_str, logits_tok)
+        assert torch.allclose(activations_str, activations_tok)  # type: ignore
 
 
 def test_intervention_without_freeze_2d_tensor_input_tl():
