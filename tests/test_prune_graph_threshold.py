@@ -152,6 +152,19 @@ def _fan_out_graph() -> Graph:
     )
 
 
+def test_prune_graph_at_one_keeps_a_positive_path_below_float32_roundoff():
+    graph = _fan_out_graph()
+    # Both Y nodes reach the logit, but adding the smaller weight to the
+    # larger one rounds away its contribution to the float32 running total.
+    graph.adjacency_matrix[-1, 1] = 1.0
+    graph.adjacency_matrix[-1, 2] = 1e-8
+
+    node_mask, edge_mask, _ = prune_graph(graph, node_threshold=1.0, edge_threshold=1.0)
+
+    assert node_mask.tolist() == [True, True, True, False, True, True]
+    assert torch.equal(edge_mask, graph.adjacency_matrix != 0)
+
+
 def test_find_threshold_of_all_zero_scores_keeps_nothing():
     threshold = find_threshold(torch.zeros(6), 0.98)
 
