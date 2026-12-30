@@ -2,6 +2,7 @@ import gc
 
 import pytest
 import torch
+from transformer_lens import HookedTransformerConfig
 
 from circuit_tracer import ReplacementModel
 from circuit_tracer.attribution.attribute_transformerlens import attribute as attribute_tl
@@ -12,7 +13,9 @@ from circuit_tracer.replacement_model.replacement_model_transformerlens import (
 from circuit_tracer.replacement_model.replacement_model_nnsight import (
     NNSightReplacementModel,
 )
+from circuit_tracer.utils import get_default_device
 from tests.conftest import has_32gb
+from tests.test_attributions_llama import load_dummy_llama_model
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +50,40 @@ def test_offload_tl():
 
     for param in model.parameters():
         assert param.device.type == original_device.type
+
+
+@pytest.mark.parametrize("offload", ["cpu", "disk"])
+def test_offload_skip_transcoders_tl(offload):
+    # The forward pass needs the skip connections, so they can only be offloaded after it
+    cfg = HookedTransformerConfig(
+        n_layers=2,
+        d_model=8,
+        n_ctx=16,
+        d_head=4,
+        n_heads=2,
+        d_mlp=16,
+        d_vocab=50257,
+        tokenizer_name="gpt2",
+        act_fn="silu",
+        normalization_type="RMS",
+        positional_embedding_type="rotary",
+        rotary_dim=4,
+        gated_mlp=True,
+        final_rms=True,
+        device=str(get_default_device()),
+    )
+    model = load_dummy_llama_model(cfg, k=4)
+    assert model.skip_transcoder
+    s = torch.tensor([50256, 3, 4, 3, 2, 5])  # starts with a special token
+    devices = [param.device for param in model.parameters()]
+
+    graph_none = attribute_tl(s, model, offload=None)
+    graph_offload = attribute_tl(s, model, offload=offload)
+    assert torch.allclose(
+        graph_none.adjacency_matrix, graph_offload.adjacency_matrix, atol=1e-4, rtol=1e-3
+    )
+
+    assert [param.device for param in model.parameters()] == devices
 
 
 @pytest.mark.skipif(not has_32gb, reason="Requires >=32GB VRAM")
