@@ -1,3 +1,4 @@
+import sys
 import warnings
 from collections import defaultdict
 from collections.abc import Sequence
@@ -942,6 +943,8 @@ class TransformerLensReplacementModel(HookedTransformer):
 
         return generation, logits.squeeze(0), activations
 
-    def __del__(self):
-        # Prevent memory leaks
+    def __del__(self, _is_finalizing=sys.is_finalizing):
+        # Bind the check before Python can clear the sys and torch globals at shutdown.
+        if _is_finalizing():
+            return
         self.reset_hooks(including_permanent=True)
